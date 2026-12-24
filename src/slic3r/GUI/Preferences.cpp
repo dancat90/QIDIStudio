@@ -1620,7 +1620,10 @@ wxWindow *PreferencesDialog::create_general_tab()
     sizer->Add(wrap_option_row(scrolled, item_currency), flags);
     sizer->Add(wrap_option_row(scrolled, item_auto_flush), flags);
     //y85
+#if QDT_RELEASE_TO_DEVELOPER
     sizer->Add(wrap_option_row(scrolled, item_software_env), flags);
+#endif
+
 #ifdef _WIN32
     sizer->Add(wrap_option_row(scrolled, item_darkmode), flags);
 #endif
