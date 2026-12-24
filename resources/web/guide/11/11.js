@@ -35,10 +35,16 @@ function HandleStudio( pVal )
 function HandleRegionlList(  pItem )
 {
 	m_OldRegion=pItem['region'];
-	
-	let nNum=$(".RegionItem[region='"+m_OldRegion+"']").length;
+
+	let strRegion=pItem['region_selected'];
+	if( !strRegion )
+		strRegion=m_OldRegion;
+
+	let nNum=$(".RegionItem[region='"+strRegion+"']").length;
 	if( nNum==1 )
-		ChooseRegion(m_OldRegion);
+		ChooseRegion(strRegion);
+	else
+		ChooseRegion('Asia-Pacific');
 }
 
 
@@ -49,11 +55,13 @@ function ChooseRegion( strRegion )
 	$('.RegionItem').removeClass('RegionSelected');
 	$(".RegionItem[region='"+strRegion+"']").addClass('RegionSelected');
 }
-ZY2
+//ZY2
 /*function GotoPolicyPage()
 {
 	let ItemSelected=$('.RegionSelected')[0];
 	let RegionFinal=$(ItemSelected).attr("region");
+	if( !RegionFinal )
+		RegionFinal='Asia-Pacific';
 	
 	var tSend={};
 	tSend['sequence_id']=Math.round(new Date() / 1000);
@@ -62,7 +70,7 @@ ZY2
 	
 	SendWXMessage( JSON.stringify(tSend) );
 	
-	window.location.href="../3/index.html?region="+RegionFinal;
+	window.location.href="../12/index.html?region="+encodeURIComponent(RegionFinal);
 }*/
 //ZY2
 function GotoNextPage()

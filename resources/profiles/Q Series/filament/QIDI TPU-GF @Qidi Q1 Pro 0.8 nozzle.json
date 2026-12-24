@@ -1,9 +1,0 @@
-{
-    "type": "filament",
-    "setting_id": "QFSU02_04",
-    "instantiation": "true",
-    "filament_settings_id": ["QIDI TPU-GF @Qidi Q1 Pro 0.8 nozzle"],
-    "inherits": "QIDI TPU-GF@Q-Series",
-    "name": "QIDI TPU-GF @Qidi Q1 Pro 0.8 nozzle",
-    "compatible_printers": ["Q1 Pro 0.8 nozzle"]
-}

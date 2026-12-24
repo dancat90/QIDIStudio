@@ -1,0 +1,9 @@
+{
+    "type": "filament",
+    "setting_id": "QFSU01_19",
+    "name": "QIDI TPU 95A HF @Qidi X-Plus 3 0.6 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI TPU 95A HF@X3",
+	"compatible_printers": ["X-Plus 3 0.6 nozzle"]
+}

@@ -1,0 +1,9 @@
+{
+    "type": "filament",
+    "setting_id": "QFSG90_18",
+    "name": "Generic PETG @Qidi X-Plus 3 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "Generic PETG@X3",
+	"compatible_printers": ["X-Plus 3 0.4 nozzle"]
+}

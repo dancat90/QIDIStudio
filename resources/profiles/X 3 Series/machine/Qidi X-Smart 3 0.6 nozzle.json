@@ -1,6 +1,6 @@
 {
     "type": "machine",
-    "setting_id": "GM008",
+    "setting_id": "QM023",
     "name": "X-Smart 3 0.6 nozzle",
     "from": "system",
     "instantiation": "true",

@@ -1,0 +1,10 @@
+{
+    "type": "filament",
+    "setting_id": "QFSL31_17",
+    "name": "Bambu PETG @Qidi X-Plus 3 0.2 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "Bambu PETG@X3",
+    "filament_max_volumetric_speed": ["1"],
+	"compatible_printers": ["X-Plus 3 0.2 nozzle"]
+}

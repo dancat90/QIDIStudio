@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP037_14",
     "name": "0.16mm High Quality @X-Smart 5",
     "from": "system",
     "instantiation": "true",
@@ -11,7 +11,6 @@
     "default_acceleration": ["4000"],
     "elefant_foot_compensation": "0.075",
     "enable_arc_fitting": "1",
-    "enable_height_slowdown": ["1"],
     "gap_infill_speed": ["250"],
     "inner_wall_acceleration": ["0"],
     "internal_solid_infill_speed": ["200"],

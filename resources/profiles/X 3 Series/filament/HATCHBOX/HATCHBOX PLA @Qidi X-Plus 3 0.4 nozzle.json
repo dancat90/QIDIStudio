@@ -1,0 +1,9 @@
+{
+    "type": "filament",
+    "setting_id": "QFSL10_18",
+    "name": "HATCHBOX PLA @Qidi X-Plus 3 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "HATCHBOX PLA@X3",
+	"compatible_printers": ["X-Plus 3 0.4 nozzle"]
+}

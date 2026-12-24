@@ -1,6 +1,6 @@
 {
 	"00.00.00.00": {
-		"display_name": "Smart5",
+		"display_name": "X-Smart 5",
 		"print": {
 			"ipcam": {
 				"resolution_supported": [ "720p" ],
@@ -24,7 +24,7 @@
 			"support_prompt_sound": false,
 			"support_ams_humidity": true,
 			"support_auto_recovery_step_loss": false,
-			"support_bed_leveling": 2,
+			"support_bed_leveling": 1,
 			"support_update_remain": false,
 			"support_timelapse": true,
 			"support_filament_backup": true,
@@ -41,10 +41,10 @@
 			"support_chamber_temp_edit": false,
 			"support_user_preset": false,
 			"support_ams_ext_mix_print": true,
-			"support_p2p": true
+			"support_bed_leveling_force" : true
 		},
 		"model_id": "S5",
-		"support_wrapping_detection": true,
+		"support_wrapping_detection": false,
 		"compatible_machine": [],
 		"printer_type": "S5",
 		"use_ams_type": "generic",

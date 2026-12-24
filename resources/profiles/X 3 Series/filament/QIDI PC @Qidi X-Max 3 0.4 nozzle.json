@@ -1,0 +1,10 @@
+{
+    "type": "filament",
+    "setting_id": "QFSC00_14",
+    "name": "QIDI PC @Qidi X-Max 3 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PC@X3",
+    "pressure_advance": ["0.04"],
+	"compatible_printers": ["X-Max 3 0.4 nozzle"]
+}

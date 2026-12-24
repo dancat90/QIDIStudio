@@ -1,0 +1,12 @@
+{
+    "type": "filament",
+    "setting_id": "QFSB51_12",
+    "name": "QIDI ASA-CF @Qidi Q2C 0.8 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI ASA-CF @Q2C-Series",
+    "filament_max_volumetric_speed": ["13"],
+    "pressure_advance": ["0.011"],
+    "slow_down_min_speed": ["20"],
+	"compatible_printers": ["Q2C 0.8 nozzle"]
+}

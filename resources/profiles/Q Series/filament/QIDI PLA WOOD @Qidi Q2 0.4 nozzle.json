@@ -1,0 +1,10 @@
+{
+    "type": "filament",
+    "setting_id": "QFSA16_06",
+    "name": "QIDI PLA WOOD @Qidi Q2 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PLA WOOD@Q2-Series",
+    "pressure_advance": ["0.044"],
+	"compatible_printers": ["Q2 0.4 nozzle"]
+}

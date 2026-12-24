@@ -1,0 +1,9 @@
+{
+    "type": "filament",
+    "setting_id": "QFSU91_14",
+    "name": "Generic TPU 95A @Qidi X-Max 3 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "Generic TPU 95A@X3",
+	"compatible_printers": ["X-Max 3 0.4 nozzle"]
+}

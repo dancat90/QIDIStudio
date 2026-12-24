@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP005_26",
     "name": "0.24mm Draft @Q2",
     "from": "system",
     "inherits": "fdm_process_common",

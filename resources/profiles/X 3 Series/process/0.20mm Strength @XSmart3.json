@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP021_23",
     "name": "0.20mm Strength @XSmart3",
     "from": "system",
     "inherits": "fdm_process_common",

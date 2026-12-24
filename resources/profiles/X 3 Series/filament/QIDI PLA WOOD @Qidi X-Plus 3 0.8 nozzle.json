@@ -1,0 +1,10 @@
+{
+    "type": "filament",
+    "setting_id": "QFSA16_20",
+    "name": "QIDI PLA WOOD @Qidi X-Plus 3 0.8 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PLA WOOD@X3",
+    "pressure_advance": ["0.01"],
+	"compatible_printers": ["X-Plus 3 0.8 nozzle"]
+}

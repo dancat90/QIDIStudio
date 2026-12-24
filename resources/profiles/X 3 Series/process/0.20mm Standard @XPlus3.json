@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP017_21",
     "name": "0.20mm Standard @XPlus3",
     "from": "system",
     "inherits": "fdm_process_common",

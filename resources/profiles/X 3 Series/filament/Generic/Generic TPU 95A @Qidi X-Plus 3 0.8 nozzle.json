@@ -1,0 +1,10 @@
+{
+    "type": "filament",
+    "setting_id": "QFSU91_20",
+    "name": "Generic TPU 95A @Qidi X-Plus 3 0.8 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "Generic TPU 95A@X3",
+    "nozzle_temperature": ["220"],
+	"compatible_printers": ["X-Plus 3 0.8 nozzle"]
+}

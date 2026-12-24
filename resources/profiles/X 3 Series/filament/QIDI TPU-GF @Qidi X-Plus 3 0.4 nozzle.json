@@ -1,7 +1,6 @@
 {
     "type": "filament",
-    "filament_id": "GFU99",
-    "setting_id": "GFSR99",
+    "setting_id": "QFSU02_18",
     "name": "QIDI TPU-GF @Qidi X-Plus 3 0.4 nozzle",
     "from": "system",
     "instantiation": "true",

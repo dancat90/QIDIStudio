@@ -1,0 +1,10 @@
+{
+    "type": "filament",
+    "setting_id": "QFSA01_19",
+    "name": "QIDI PLA Basic Matte @Qidi X-Plus 3 0.6 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PLA Basic Matte@X3",
+    "pressure_advance": ["0.016"],
+	"compatible_printers": ["X-Plus 3 0.6 nozzle"]
+}

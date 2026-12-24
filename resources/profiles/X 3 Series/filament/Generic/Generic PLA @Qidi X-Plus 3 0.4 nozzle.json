@@ -1,0 +1,9 @@
+{
+    "type": "filament",
+    "setting_id": "QFSA90_18",
+    "name": "Generic PLA @Qidi X-Plus 3 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "Generic PLA@X3",
+	"compatible_printers": ["X-Plus 3 0.4 nozzle"]
+}

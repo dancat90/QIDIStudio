@@ -1,6 +1,6 @@
 {
     "type": "machine",
-    "setting_id": "GM001",
+    "setting_id": "QM021",
     "name": "X-Smart 3 0.4 nozzle",
     "from": "system",
     "instantiation": "true",
@@ -17,6 +17,7 @@
     "printable_area": ["0x0","175x0","175x180","0x180"],
     "printable_height": "170",
     "retract_lift_below": ["169"],
+    "support_air_filtration": "0",
     "extruder_clearance_height_to_lid": "110",
     "extruder_clearance_height_to_rod": "33",
     "extruder_clearance_max_radius": "56"

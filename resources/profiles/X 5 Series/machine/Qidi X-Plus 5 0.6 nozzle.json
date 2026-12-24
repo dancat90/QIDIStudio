@@ -1,6 +1,6 @@
 {
     "type": "machine",
-    "setting_id": "GM008",
+    "setting_id": "QM035",
     "name": "X-Plus 5 0.6 nozzle",
     "from": "system",
     "instantiation": "true",
@@ -13,6 +13,6 @@
     "printer_model": "X-Plus 5",
     "printer_variant": "0.6",
     "retraction_length": ["1.4"],
-    "retraction_minimum_travel": ["3"],
+    "retraction_minimum_travel": ["1"],
     "support_box_temp_control": "1"
 }

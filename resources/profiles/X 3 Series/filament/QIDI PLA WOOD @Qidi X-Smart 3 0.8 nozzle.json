@@ -1,0 +1,13 @@
+{
+    "type": "filament",
+    "setting_id": "QFSA16_24",
+    "name": "QIDI PLA WOOD @Qidi X-Smart 3 0.8 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PLA WOOD@X3",
+    "additional_cooling_fan_speed_unseal": ["0"],
+    "additional_cooling_fan_speed": ["0"],
+    "pressure_advance": ["0.01"],
+    "slow_down_layer_time": ["8"],
+	"compatible_printers": ["X-Smart 3 0.8 nozzle"]
+}

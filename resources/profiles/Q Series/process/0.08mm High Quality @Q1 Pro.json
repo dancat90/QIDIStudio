@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP001_04",
     "name": "0.08mm High Quality @Q1 Pro",
     "from": "system",
     "instantiation": "true",

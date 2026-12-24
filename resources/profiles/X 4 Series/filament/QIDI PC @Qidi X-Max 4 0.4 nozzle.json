@@ -1,0 +1,9 @@
+{
+    "type": "filament",
+    "setting_id": "QFSC00_26",
+    "name": "QIDI PC @Qidi X-Max 4 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PC@X-Max 4-Series",
+	"compatible_printers": ["X-Max 4 0.4 nozzle"]
+}

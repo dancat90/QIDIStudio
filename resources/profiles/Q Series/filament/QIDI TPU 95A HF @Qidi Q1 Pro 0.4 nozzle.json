@@ -1,0 +1,9 @@
+{
+    "type": "filament",
+    "setting_id": "QFSU01_02",
+    "instantiation": "true",
+    "filament_settings_id": ["QIDI TPU 95A HF @Qidi Q1 Pro 0.4 nozzle"],
+    "inherits": "QIDI TPU 95A HF@Q-Series",
+    "name": "QIDI TPU 95A HF @Qidi Q1 Pro 0.4 nozzle",
+    "compatible_printers": ["Q1 Pro 0.4 nozzle"]
+}

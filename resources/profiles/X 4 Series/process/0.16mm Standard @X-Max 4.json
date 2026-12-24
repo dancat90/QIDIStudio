@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP025_16",
     "name": "0.16mm Standard @X-Max 4",
     "from": "system",
     "instantiation": "true",

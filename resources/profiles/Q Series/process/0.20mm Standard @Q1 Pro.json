@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP001_21",
     "name": "0.20mm Standard @Q1 Pro",
     "from": "system",
     "inherits": "fdm_process_common",

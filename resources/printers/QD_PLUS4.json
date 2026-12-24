@@ -1,6 +1,6 @@
 {
 	"00.00.00.00": {
-		"display_name": "Plus4",
+		"display_name": "X-Plus 4",
 		"print": {
 			"ipcam": {
 				"resolution_supported": [ "1080p" ],
@@ -24,7 +24,7 @@
 			"support_prompt_sound": false,
 			"support_ams_humidity": true,
 			"support_auto_recovery_step_loss": false,
-			"support_bed_leveling": 2,
+			"support_bed_leveling": 1,
 			"support_update_remain": false,
 			"support_timelapse": true,
 			"support_filament_backup": true,
@@ -41,10 +41,11 @@
 			"support_chamber_temp_edit": true,
 			"support_chamber_temp_edit_range": [0, 65],
 			"support_user_preset": false,
-			"support_ams_ext_mix_print": true
+			"support_ams_ext_mix_print": true,
+			"support_bed_leveling_force" : false
 		},
 		"model_id": "QD_PLUS4",
-		"support_wrapping_detection": true,
+		"support_wrapping_detection": false,
 		"compatible_machine": [],
 		"printer_type": "QD_PLUS4",
 		"use_ams_type": "generic",

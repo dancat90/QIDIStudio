@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP033",
+    "setting_id": "QP016_33",
     "name": "0.32mm Standard @XMax3 0.8 nozzle",
     "from": "system",
     "instantiation": "true",
@@ -8,6 +8,7 @@
     "bridge_flow": "1",
     "bridge_speed": ["30"],
     "elefant_foot_compensation": "0.15",
+    "initial_layer_infill_line_width": ["0.82"],
     "initial_layer_infill_speed": ["55"],
     "initial_layer_line_width": "0.82",
     "initial_layer_print_height": "0.4",

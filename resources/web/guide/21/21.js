@@ -151,6 +151,8 @@ function HandleModelList( pVal )
 	let nSelect=AlreadySelect.length;
 	if(nSelect==0)
 	{	
+//yzy7
+		$("div.OneVendorBlock[vendor='QIDI'] .ModelCheckBox").addClass('ModelCheckBoxSelected');
 		$("div.OneVendorBlock[vendor='X 5 Series'] .ModelCheckBox").addClass('ModelCheckBoxSelected');
 		$("div.OneVendorBlock[vendor='Q Series'] .ModelCheckBox").addClass('ModelCheckBoxSelected');
 		$("div.OneVendorBlock[vendor='X 4 Series'] .ModelCheckBox").addClass('ModelCheckBoxSelected');
@@ -179,7 +181,7 @@ function GotoFilamentPage()
 	let nChoose=OnExit();
 	
 	if(nChoose>0)
-		window.open('../22/index.html','_self');
+		window.open('../23/index.html?wizard=1','_self');
 }
 
 function OnExit()

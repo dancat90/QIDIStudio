@@ -1,0 +1,11 @@
+{
+    "type": "filament",
+    "setting_id": "QFSL12_15",
+    "name": "HATCHBOX ABS @Qidi X-Max 3 0.6 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "HATCHBOX ABS@X3",
+    "during_print_exhaust_fan_speed": ["40"],
+    "pressure_advance": ["0.014"],
+	"compatible_printers": ["X-Max 3 0.6 nozzle"]
+}

@@ -1,9 +1,0 @@
-{
-    "type": "filament",
-    "setting_id": "QFSU02_32",
-    "name": "QIDI TPU-GF @Qidi X-Plus 4 0.8 nozzle",
-    "from": "system",
-    "instantiation": "true",
-    "inherits": "QIDI TPU-GF@X4",
-	"compatible_printers": ["X-Plus 4 0.8 nozzle"]
-}

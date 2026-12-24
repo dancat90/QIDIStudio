@@ -1,0 +1,9 @@
+{
+    "type": "filament",
+    "setting_id": "QFSC00_34",
+    "name": "QIDI PC @Qidi X-Plus 5 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PC@X5",
+	"compatible_printers": ["X-Plus 5 0.4 nozzle"]
+}

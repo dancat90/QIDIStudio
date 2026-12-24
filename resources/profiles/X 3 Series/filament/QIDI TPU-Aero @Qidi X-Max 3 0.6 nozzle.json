@@ -1,7 +1,6 @@
 {
     "type": "filament",
-    "filament_id": "GFU97",
-    "setting_id": "GFSR97",
+    "setting_id": "QFSU00_15",
     "name": "QIDI TPU-Aero @Qidi X-Max 3 0.6 nozzle",
     "from": "system",
     "instantiation": "true",

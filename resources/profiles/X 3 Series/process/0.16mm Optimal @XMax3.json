@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP013_15",
     "name": "0.16mm Optimal @XMax3",
     "from": "system",
     "instantiation": "true",

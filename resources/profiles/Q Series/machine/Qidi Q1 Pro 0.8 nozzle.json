@@ -1,6 +1,6 @@
 {
     "type": "machine",
-    "setting_id": "GM008",
+    "setting_id": "QM004",
     "name": "Q1 Pro 0.8 nozzle",
     "from": "system",
     "instantiation": "true",

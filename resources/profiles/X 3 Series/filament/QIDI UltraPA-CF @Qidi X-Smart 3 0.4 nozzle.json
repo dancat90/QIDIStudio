@@ -1,0 +1,11 @@
+{
+    "type": "filament",
+    "setting_id": "QFSN21_22",
+    "name": "QIDI UltraPA-CF @Qidi X-Smart 3 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI UltraPA-CF@X3",
+    "additional_cooling_fan_speed": ["0"],
+    "additional_cooling_fan_speed_unseal": ["0"],
+	"compatible_printers": ["X-Smart 3 0.4 nozzle"]
+}

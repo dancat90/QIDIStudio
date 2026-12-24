@@ -1,7 +1,6 @@
 {
     "type": "filament",
-    "filament_id": "GFN99",
-    "setting_id": "GFSN98",
+    "setting_id": "QFSN20_20",
     "name": "QIDI UltraPA @Qidi X-Plus 3 0.8 nozzle",
     "from": "system",
     "instantiation": "true",

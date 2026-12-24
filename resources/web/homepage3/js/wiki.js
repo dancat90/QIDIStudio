@@ -5,7 +5,8 @@ var tabData = [
   "name_cn": "打印机",
   "sort": 1,
   "childList": [
-    {"id": "Plus5", "printerType": "X-Plus 5", "img": "img/printer_xplus5.png", "sort": 8},
+    {"id": "Plus5", "printerType": "X-Plus 5", "img": "img/printer_xplus5.png", "sort": 9},
+    {"id": "Smart5", "printerType": "X-Smart 5", "img": "img/printer_s5.png", "sort": 8},
     {"id": "Max4", "printerType": "X-Max 4", "img": "img/printer_xmax4.png", "sort": 7},
     {"id": "Q2", "printerType": "Q2", "img": "img/printer_q2.png", "sort": 6},
     {"id": "X-Plus4", "printerType": "X-Plus 4", "img": "img/printer_xplus4.png", "sort": 5},
@@ -20,6 +21,7 @@ var tabData = [
     "name_cn": "软件",
     "sort": 2,
     "childList": [
+      {"id": "QIDIMaker", "printerType": "QIDI Maker", "img": "img/QIDIMaker.png", "sort": 1},
       {"id": "software/qidi-studio", "printerType": "QIDI Studio", "img": "img/QIDIStudio.png", "sort": 0}
     ]
   }

@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP009_04",
     "name": "0.08mm High Quality @Q2C",
     "from": "system",
     "instantiation": "true",

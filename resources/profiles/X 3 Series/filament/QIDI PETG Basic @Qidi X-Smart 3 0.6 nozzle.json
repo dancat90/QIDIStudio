@@ -1,7 +1,6 @@
 {
     "type": "filament",
-	"filament_id": "GFG99",
-    "setting_id": "GFSG99",
+    "setting_id": "QFSG00_23",
     "name": "QIDI PETG Basic @Qidi X-Smart 3 0.6 nozzle",
     "from": "system",
     "instantiation": "true",

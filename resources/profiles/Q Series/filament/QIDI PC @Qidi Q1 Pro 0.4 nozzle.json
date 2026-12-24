@@ -1,0 +1,10 @@
+{
+    "type": "filament",
+    "setting_id": "QFSC00_02",
+    "name": "QIDI PC @Qidi Q1 Pro 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PC@Q-Series",
+    "pressure_advance": ["0.04"],
+	"compatible_printers": ["Q1 Pro 0.4 nozzle"]
+}

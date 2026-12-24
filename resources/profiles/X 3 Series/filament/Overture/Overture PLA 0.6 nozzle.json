@@ -1,0 +1,12 @@
+{
+    "type": "filament",
+    "setting_id": "QFSL60_15",
+    "name": "Overture PLA @X3 0.6 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "Overture PLA@X3",
+    "pressure_advance": ["0.017"],
+    "compatible_printers": ["X-Max 3 0.6 nozzle",
+                            "X-Plus 3 0.6 nozzle",
+                            "X-Smart 3 0.6 nozzle"]
+}

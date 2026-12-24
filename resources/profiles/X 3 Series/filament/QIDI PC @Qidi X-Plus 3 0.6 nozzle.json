@@ -1,0 +1,17 @@
+{
+    "type": "filament",
+    "setting_id": "QFSC00_19",
+    "name": "QIDI PC @Qidi X-Plus 3 0.6 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PC@X3",
+    "fan_max_speed": ["20"],
+    "fan_min_speed": ["0"],
+    "filament_flow_ratio": ["0.91"],
+    "filament_max_volumetric_speed": ["12"],
+    "nozzle_temperature_initial_layer": ["250"],
+    "nozzle_temperature": ["250"],
+    "pressure_advance": ["0.026"],
+    "slow_down_layer_time": ["2"],
+	"compatible_printers": ["X-Plus 3 0.6 nozzle"]
+}

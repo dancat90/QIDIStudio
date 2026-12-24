@@ -1,7 +1,6 @@
 {
     "type": "filament",
-	"filament_id": "GFG99",
-    "setting_id": "GFSG99",
+    "setting_id": "QFSG50_14",
     "name": "QIDI PETG-CF @Qidi X-Max 3 0.4 nozzle",
     "from": "system",
     "instantiation": "true",

@@ -12,17 +12,17 @@ function CloseUxProgramTerms()
 
 function OpenPrivacyNotice()
 {
-	let url = "https://www.qidi3d.com/policies/privacy";
+	let url = "https://www.qidimaker.com/zh/policies/privacy?_lang=en";
 	let region = GetQueryString('region');
 	let lang = GetQueryString('lang');
 
 	// Priority: explicit region hint from host dialog.
 	if (region != null && region.toLowerCase() == 'china') {
-		url = "https://www.qidi3d.cn/policies/privacy";
+		url = "https://www.qidimaker.com.cn/zh/policies/privacy?_lang=zh";
 	}
 	// Fallback: if UI language is Chinese, open the CN policy site.
 	else if (lang != null && lang.toLowerCase().indexOf('zh') === 0) {
-		url = "https://www.qidi3d.cn/policies/privacy";
+		url = "https://www.qidimaker.com.cn/zh/policies/privacy?_lang=zh";
 	}
 
 	// Trigger a navigation in the embedded WebView; the host dialog intercepts

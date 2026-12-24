@@ -1,0 +1,10 @@
+{
+    "type": "filament",
+    "setting_id": "QFSN21_03",
+    "instantiation": "true",
+    "filament_settings_id": ["QIDI UltraPA-CF @Qidi Q1 Pro 0.6 nozzle"],
+    "inherits": "QIDI UltraPA-CF@Q-Series",
+    "name": "QIDI UltraPA-CF @Qidi Q1 Pro 0.6 nozzle",
+    "pressure_advance": ["0.022"],
+    "compatible_printers": ["Q1 Pro 0.6 nozzle"]
+}

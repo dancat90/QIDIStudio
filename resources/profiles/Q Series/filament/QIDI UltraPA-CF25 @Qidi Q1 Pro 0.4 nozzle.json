@@ -1,9 +1,0 @@
-{
-    "type": "filament",
-    "setting_id": "QFSN21_02",
-    "instantiation": "true",
-    "filament_settings_id": ["QIDI UltraPA-CF25 @Qidi Q1 Pro 0.4 nozzle"],
-    "inherits": "QIDI UltraPA-CF25@Q-Series",
-    "name": "QIDI UltraPA-CF25 @Qidi Q1 Pro 0.4 nozzle",
-    "compatible_printers": ["Q1 Pro 0.4 nozzle"]
-}

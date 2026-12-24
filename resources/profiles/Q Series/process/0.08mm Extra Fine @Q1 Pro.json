@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP001_03",
     "name": "0.08mm Extra Fine @Q1 Pro",
     "from": "system",
     "instantiation": "true",

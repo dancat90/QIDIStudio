@@ -1,7 +1,6 @@
 {
     "type": "filament",
-    "filament_id": "GFN99",
-    "setting_id": "GFSN98",
+    "setting_id": "QFSN20_14",
     "name": "QIDI UltraPA @Qidi X-Max 3 0.4 nozzle",
     "from": "system",
     "instantiation": "true",

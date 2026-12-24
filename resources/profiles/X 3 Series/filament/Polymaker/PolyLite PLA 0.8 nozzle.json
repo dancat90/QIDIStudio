@@ -1,0 +1,12 @@
+{
+    "type": "filament",
+    "setting_id": "QFSL20_16",
+    "name": "PolyLite PLA @X3 0.8 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "PolyLite PLA@X3",
+    "pressure_advance": ["0.009"],
+    "compatible_printers": ["X-Max 3 0.8 nozzle",
+                            "X-Plus 3 0.8 nozzle",
+                            "X-Smart 3 0.8 nozzle"]
+}

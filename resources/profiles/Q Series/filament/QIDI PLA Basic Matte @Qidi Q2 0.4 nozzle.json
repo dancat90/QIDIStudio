@@ -1,0 +1,10 @@
+{
+    "type": "filament",
+    "setting_id": "QFSA01_06",
+    "name": "QIDI PLA Basic Matte @Qidi Q2 0.4 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PLA Basic Matte@Q2-Series",
+    "pressure_advance": ["0.038"],
+	"compatible_printers": ["Q2 0.4 nozzle"]
+}

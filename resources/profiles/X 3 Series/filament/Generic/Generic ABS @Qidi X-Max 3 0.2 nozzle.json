@@ -1,0 +1,11 @@
+{
+    "type": "filament",
+    "setting_id": "QFSB91_13",
+    "name": "Generic ABS @Qidi X-Max 3 0.2 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "Generic ABS@X3",
+    "during_print_exhaust_fan_speed": ["40"],
+    "filament_max_volumetric_speed": ["2"],
+	"compatible_printers": ["X-Max 3 0.2 nozzle"]
+}

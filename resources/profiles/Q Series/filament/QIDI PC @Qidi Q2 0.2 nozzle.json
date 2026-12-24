@@ -1,0 +1,11 @@
+{
+    "type": "filament",
+    "setting_id": "QFSC00_05",
+    "name": "QIDI PC @Qidi Q2 0.2 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "QIDI PC@Q2-Series",
+    "filament_max_volumetric_speed": ["1"],
+    "pressure_advance": ["0.016"],
+	"compatible_printers": ["Q2 0.2 nozzle"]
+}

@@ -1,6 +1,6 @@
 {
     "type": "machine",
-    "setting_id": "GM008",
+    "setting_id": "QM006",
     "name": "Q2 0.2 nozzle",
     "from": "system",
     "instantiation": "true",

@@ -1,6 +1,6 @@
 {
     "type": "machine",
-    "setting_id": "GM008",
+    "setting_id": "QM026",
     "name": "X-Max 4 0.2 nozzle",
     "from": "system",
     "instantiation": "true",

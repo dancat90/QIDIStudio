@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP037_27",
     "name": "0.24mm Standard @X-Smart 5",
     "from": "system",
     "inherits": "fdm_process_common",
@@ -9,7 +9,6 @@
     "default_acceleration": ["6000"],
     "elefant_foot_compensation": "0.075",
     "enable_arc_fitting": "1",
-    "enable_height_slowdown": ["1"],
     "gap_infill_speed": ["230"],
     "inner_wall_acceleration": ["0"],
     "inner_wall_speed": ["230"],

@@ -1,7 +1,6 @@
 {
     "type": "filament",
-	"filament_id": "GFG99",
-    "setting_id": "GFSG99",
+    "setting_id": "QFSG03_17",
     "name": "QIDI PETG Tough @Qidi X-Plus 3 0.2 nozzle",
     "from": "system",
     "instantiation": "true",

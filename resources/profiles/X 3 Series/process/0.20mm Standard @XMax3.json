@@ -1,6 +1,6 @@
 {
     "type": "process",
-    "setting_id": "GP004",
+    "setting_id": "QP013_21",
     "name": "0.20mm Standard @XMax3",
     "from": "system",
     "inherits": "fdm_process_common",

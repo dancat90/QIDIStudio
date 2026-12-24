@@ -1,0 +1,12 @@
+{
+    "type": "filament",
+    "setting_id": "QFSG90_24",
+    "name": "Generic PETG @Qidi X-Smart 3 0.8 nozzle",
+    "from": "system",
+    "instantiation": "true",
+    "inherits": "Generic PETG@X3",
+    "additional_cooling_fan_speed_unseal": ["0"],
+    "additional_cooling_fan_speed": ["0"],
+    "nozzle_temperature": ["240"],
+	"compatible_printers": ["X-Smart 3 0.8 nozzle"]
+}
