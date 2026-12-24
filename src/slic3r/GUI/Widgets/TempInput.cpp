@@ -1,4 +1,4 @@
-#include "TempInput.hpp"
+﻿#include "TempInput.hpp"
 #include "Label.hpp"
 #include "PopupWindow.hpp"
 #include "../I18N.hpp"
@@ -193,7 +193,7 @@ wxString TempInput::erasePending(wxString &str)
 
 void TempInput::SetTagTemp(int temp)
 {
-    //cj_1 
+    //cj_1 编辑状态不允许修改
     bool isFocused = text_ctrl->HasFocus();
     if (isFocused) {
         return;
@@ -208,7 +208,7 @@ void TempInput::SetTagTemp(int temp)
 
 void TempInput::SetTagTemp(wxString temp)
 {
-	//cj_1
+	//cj_1 编辑状态不允许修改
 	bool isFocused = text_ctrl->HasFocus();
 	if (isFocused) {
 		return;

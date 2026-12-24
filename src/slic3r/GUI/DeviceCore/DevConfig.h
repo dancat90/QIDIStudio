@@ -12,6 +12,7 @@ namespace Slic3r
 
 //Previous definitions
 class MachineObject;
+
 //y84
 namespace GUI { class QDSDevice; }
 
@@ -19,10 +20,6 @@ class DevConfig
 {
 public:
     DevConfig(MachineObject* obj) : m_obj(obj) {};
-
-    //y84
-    DevConfig(GUI::QDSDevice* qds_dev) : m_qds_dev(qds_dev) {};
-
     ~DevConfig() = default;
 
 public:
@@ -41,14 +38,24 @@ public:
 
     bool SupportPrintWithoutSD() const { return m_support_print_without_sd; }
     bool SupportPrintAllPlates() const { return m_support_print_all; }
+    bool SupportFdmCutModeCompat() const { return m_support_fdm_cut_mode_compat; }
+
+    // filament
+    bool SupportFilamentRemainEdit() const { return m_support_filament_remain_edit; }
+    bool SupportFilamentRemainEditRfid() const { return m_support_filament_remain_edit_rfid; }
 
     // calibration options
     bool SupportCalibrationLidar() const { return m_support_calibration_lidar; }
     bool SupportCalibrationNozzleOffset() const { return m_support_calibration_nozzle_offset; }
     bool SupportCalibrationHighTempBed() const { return m_support_calibration_high_temp_bed; }
+    bool SupportCalibrationHighTempBedUnloadTips() const { return m_support_calibration_high_temp_bed_unload_tips; }
     bool SupportCaliClumpPos() const { return m_support_calibration_clump_pos; }
 
     bool SupportCalibrationPA_FlowAuto() const { return m_support_calibration_pa_flow_auto; }
+
+    bool SupportNozzlePosToNozzleAddr() const { return m_support_nozzle_pos_to_nozzle_addr; }
+
+    bool SupportMultiDiameterCalibration() const { return m_support_multi_diameter_calibration; }
 
 public:
     /*Setters*/
@@ -59,8 +66,8 @@ public:
     void ParseCalibrationConfig(const json& print_json); //cali
 
 private:
-    MachineObject* m_obj;
-    GUI::QDSDevice* m_qds_dev;
+
+    MachineObject* m_obj = nullptr;
 
     /*configure vals*/
     // chamber
@@ -78,14 +85,42 @@ private:
 
     bool m_support_print_without_sd = false;
     bool m_support_print_all = false;
+    bool m_support_fdm_cut_mode_compat = false;
+    bool m_support_filament_remain_edit = false;
+    bool m_support_filament_remain_edit_rfid = false;
 
     // calibration options
     bool m_support_calibration_lidar = false;
     bool m_support_calibration_nozzle_offset = false;
     bool m_support_calibration_high_temp_bed = false; // High-temperature Heatbed Calibration
+    bool m_support_calibration_high_temp_bed_unload_tips = false; // Prompt to unload filament before high-temperature heatbed calibration
     bool m_support_calibration_clump_pos     = false; // clump position calibration
 
     bool m_support_calibration_pa_flow_auto = false;// PA flow calibration. used in SendPrint
+    bool m_support_nozzle_pos_to_nozzle_addr = false;// map firmware nozzle_pos (0/1) to rack address on rack machines
+    bool m_support_multi_diameter_calibration = false;// mixed nozzle diameters allowed within one flow calibration run
+
+public:
+    //y87
+    bool SupportBedLevelingForce() const { return m_support_bed_leveling_force; }
+    int  SupportBedLeveling() const { return m_support_bed_leveling; }
+    void SetQDSChamberSupport(bool has_chamber, bool temp_display, bool temp_edit = false)
+    {
+        m_has_chamber                  = has_chamber;
+        m_support_chamber_temp_display = temp_display;
+        m_support_chamber_edit         = temp_edit;
+    }
+    DevConfig(GUI::QDSDevice* qds_dev) : m_qds_dev(qds_dev) {};
+    bool SupportTimelapse() const { return m_support_timelapse; }
+
+
+private:
+    //y87
+    bool m_support_bed_leveling_force = false;
+    int  m_support_bed_leveling = 0;
+    GUI::QDSDevice* m_qds_dev = nullptr;
+    bool m_support_timelapse = false;
+
 };
 
 };

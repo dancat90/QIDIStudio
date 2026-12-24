@@ -23,6 +23,13 @@
 #include "libslic3r/Time.hpp"
 
 #include <boost/thread.hpp>
+#include "libslic3r/Log.hpp"
+
+
+//y87
+#include "slic3r/GUI/QDSDeviceManager.hpp"
+#include "slic3r/GUI/QDSPrinterWebView.hpp"
+#include <wx/evtloop.h>
 
 using namespace nlohmann;
 
@@ -124,6 +131,9 @@ namespace Slic3r
             std::string dev_name        = j["dev_name"].get<std::string>();
             std::string dev_id          = j["dev_id"].get<std::string>();
             std::string dev_ip          = j["dev_ip"].get<std::string>();
+            if (!DevUtil::is_valid_ipv4(dev_ip)) {
+                return;
+            }
             std::string printer_type_str= j["dev_type"].get<std::string>();
             std::string printer_signal  = j["dev_signal"].get<std::string>();
             std::string connect_type    = j["connect_type"].get<std::string>();
@@ -147,6 +157,15 @@ namespace Slic3r
                 connection_name = j["connection_name"].get<std::string>();
             }
 
+            const std::string parsed_type = _parse_printer_type(printer_type_str);
+            const std::string type_by_sn  = DevPrinterConfigUtil::get_printer_type_by_dev_id(dev_id);
+            if (!DevPrinterConfigUtil::is_printer_visible_in_this_build(parsed_type) ||
+                (!type_by_sn.empty() && !DevPrinterConfigUtil::is_printer_visible_in_this_build(type_by_sn))) {
+                BOOST_LOG_TRIVIAL(trace) << "skip printer without fdm mode, type=" << parsed_type << ", sn_type=" << type_by_sn << " "
+                                         << KV(log_key::dev_id, dev_id);
+                return;
+            }
+
             MachineObject* obj;
 
             /* update userMachineList info */
@@ -167,32 +186,31 @@ namespace Slic3r
                     it->second->bind_sec_link       = sec_link;
                     it->second->GetInfo()->SetConnectionType(connect_type);
                     it->second->bind_ssdp_version   = ssdp_version;
-                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " UpdateUserMachineInfo"
-                        << ", dev_id= " << QDTCrossTalk::Crosstalk_DevId(dev_id)
-                        << ", ip = "  << QDTCrossTalk::Crosstalk_DevIP(dev_ip)
-                        << ", printer_name= " << QDTCrossTalk::Crosstalk_DevName(dev_name)
-                        << ", con_type= " << connect_type << ", signal= " << printer_signal
-                        << ", bind_state= " << bind_state;
+                    BOOST_LOG_TRIVIAL(info) << "UpdateUserMachineInfo " << KV(log_key::dev_id, dev_id) << KV(log_key::dev_ip, dev_ip)
+                                            << "printer_name= " << KV(log_key::dev_name, dev_name) << "con_type= " << connect_type << ", signal= "
+                                            << printer_signal << ", bind_state= " << bind_state;
                 }
             }
 
             /* update localMachineList */
+            bool remove_local_machine = false;
             it = localMachineList.find(dev_id);
             if (it != localMachineList.end()) {
                 // update properties
                 /* ip changed */
                 obj = it->second;
+                remove_local_machine = connect_type == "cloud" && obj->is_lan_mode_printer();
 
                 if (obj->get_dev_ip().compare(dev_ip) != 0) {
                     if ( connection_name.empty() ) {
-                        BOOST_LOG_TRIVIAL(info) << "MachineObject IP changed from " << QDTCrossTalk::Crosstalk_DevIP(obj->get_dev_ip())
-                                                << " to " << QDTCrossTalk::Crosstalk_DevIP(dev_ip);
+                        BOOST_LOG_TRIVIAL(info) << "MachineObject IP changed from " << KV(log_key::dev_ip, obj->get_dev_ip()) << "to "
+                                                << KV(log_key::dev_ip, dev_ip);
                         obj->set_dev_ip(dev_ip);
                     }
                     else {
                         if ( obj->dev_connection_name.empty() || obj->dev_connection_name.compare(connection_name) == 0) {
-                            BOOST_LOG_TRIVIAL(info) << "MachineObject IP changed from " << QDTCrossTalk::Crosstalk_DevIP(obj->get_dev_ip())
-                                                    << " to " << QDTCrossTalk::Crosstalk_DevIP(dev_ip) << " connection_name is " << connection_name;
+                            BOOST_LOG_TRIVIAL(info) << "MachineObject IP changed from " << KV(log_key::dev_ip, obj->get_dev_ip()) << "to "
+                                                    << KV(log_key::dev_ip, dev_ip) << "connection_name is " << connection_name;
                             if(obj->dev_connection_name.empty()){obj->dev_connection_name = connection_name;}
                             obj->set_dev_ip(dev_ip);
                         }
@@ -213,21 +231,15 @@ namespace Slic3r
                         obj->bind_ssdp_version != ssdp_version ||
                         obj->printer_type != _parse_printer_type(printer_type_str))
                     {
-                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " UpdateLocalMachineInfo"
-                            << ", dev_id= " << QDTCrossTalk::Crosstalk_DevId(dev_id)
-                            << ", ip = " << QDTCrossTalk::Crosstalk_DevIP(dev_ip)
-                            << ", printer_name= " << QDTCrossTalk::Crosstalk_DevName(dev_name)
-                            << ", con_type= " << connect_type << ", signal= " << printer_signal
-                            << ", bind_state= " << bind_state;
+                        BOOST_LOG_TRIVIAL(info) << "UpdateLocalMachineInfo " << KV(log_key::dev_id, dev_id) << KV(log_key::dev_ip, dev_ip)
+                                                << "printer_name= " << KV(log_key::dev_name, dev_name) << "con_type= " << connect_type << ", signal= "
+                                                << printer_signal << ", bind_state= " << bind_state;
                     }
                     else
                     {
-                        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " UpdateLocalMachineInfo_WIFI"
-                            << ", dev_id= " << QDTCrossTalk::Crosstalk_DevId(dev_id)
-                            << ", ip = "  << QDTCrossTalk::Crosstalk_DevIP(dev_ip)
-                            << ", printer_name= " << QDTCrossTalk::Crosstalk_DevName(dev_name)
-                            << ", con_type= " << connect_type << ", signal= " << printer_signal
-                            << ", bind_state= " << bind_state;
+                        BOOST_LOG_TRIVIAL(info) << "UpdateLocalMachineInfo_WIFI " << KV(log_key::dev_id, dev_id) << KV(log_key::dev_ip, dev_ip)
+                                                << "printer_name= " << KV(log_key::dev_name, dev_name) << "con_type= " << connect_type << ", signal= "
+                                                << printer_signal << ", bind_state= " << bind_state;
                     }
 
                     obj->wifi_signal         = printer_signal;
@@ -273,18 +285,54 @@ namespace Slic3r
                 Slic3r::GUI::wxGetApp().app_config->set_str("ip_address", obj->dev_id, obj->dev_ip);
                 Slic3r::GUI::wxGetApp().app_config->save();
                 }*/
-                BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " New Machine, dev_id= " << QDTCrossTalk::Crosstalk_DevId(dev_id)
-                    << ", ip = " << QDTCrossTalk::Crosstalk_DevIP(dev_ip) <<", printer_name = " << QDTCrossTalk::Crosstalk_DevName(dev_name)
-                    << ", con_type= " << connect_type <<", signal= " << printer_signal << ", bind_state= " << bind_state;
+                BOOST_LOG_TRIVIAL(info) << "New Machine " << KV(log_key::dev_id, dev_id) << KV(log_key::dev_ip, dev_ip) << "printer_name = "
+                                        << KV(log_key::dev_name, dev_name) << "con_type= " << connect_type << ", signal= " << printer_signal
+                                        << ", bind_state= " << bind_state;
             }
 
-            if (obj && obj->is_cloud_mode_printer()) {
+            if (remove_local_machine) {
+                remove_local_machine_for_cloud_mode(dev_id, "SSDP");
+            } else if (obj && obj->is_cloud_mode_printer()) {
                 obj->erase_user_access_code();
                 obj->erase_user_access_dev_ip();
             }
         }
         catch (...) {
+            BOOST_LOG_TRIVIAL(warning) << current_exception_message();
             ;
+        }
+    }
+
+    void DeviceManager::remove_local_machine_for_cloud_mode(const std::string& dev_id, const char* source)
+    {
+        auto it = localMachineList.find(dev_id);
+        if (it == localMachineList.end() || !it->second) {
+            return;
+        }
+
+        MachineObject* local_machine = it->second;
+        const bool     was_selected  = selected_machine == dev_id;
+        BOOST_LOG_TRIVIAL(info) << "remove LAN machine after " << source << " " << KV(log_key::dev_id, dev_id);
+
+        // NetworkAgent manages one local printer connection at a time.
+        if (was_selected) {
+            local_machine->disconnect();
+        }
+
+        local_machine->set_access_code("");
+        local_machine->erase_user_access_code();
+        local_machine->erase_user_access_dev_ip();
+        if (local_selected_machine == dev_id) {
+            local_selected_machine.clear();
+        }
+        localMachineList.erase(it);
+
+        if (was_selected) {
+            if (get_user_machine(dev_id)) {
+                OnSelectedMachineChanged(dev_id, dev_id);
+            } else {
+                set_selected_machine("");
+            }
         }
     }
 
@@ -292,12 +340,18 @@ namespace Slic3r
         std::string dev_ip, std::string connection_type, std::string bind_state,
         std::string version, std::string access_code, std::string printer_type)
     {
+        const std::string resolved_type = printer_type.empty() ? _parse_printer_type("C11") : _parse_printer_type(printer_type);
+        const std::string type_by_sn    = DevPrinterConfigUtil::get_printer_type_by_dev_id(dev_id);
+        if (!DevPrinterConfigUtil::is_printer_visible_in_this_build(resolved_type) ||
+            (!type_by_sn.empty() && !DevPrinterConfigUtil::is_printer_visible_in_this_build(type_by_sn))) {
+            BOOST_LOG_TRIVIAL(info) << "skip printer without fdm mode, type=" << resolved_type << ", sn_type=" << type_by_sn << " "
+                                    << KV(log_key::dev_id, dev_id);
+            return nullptr;
+        }
+
         MachineObject* obj;
         obj = new MachineObject(this, m_agent, dev_name, dev_id, dev_ip);
-        if (printer_type.empty())
-            obj->printer_type = _parse_printer_type("C11");
-        else
-            obj->printer_type = _parse_printer_type(printer_type);
+        obj->printer_type = resolved_type;
 
         if (connection_type == "farm") {
             obj->GetInfo()->SetConnectionType("lan");
@@ -350,7 +404,7 @@ namespace Slic3r
 
             const auto dev_ip = QDTCrossTalk::Decode_DevIp(encoded_dev_ip, slicer_uuid);
             if (dev_ip.empty()) {
-                BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": Decode_DevIp failed, dev_id=" << QDTCrossTalk::Crosstalk_DevId(dev_id);
+                BOOST_LOG_TRIVIAL(error) << "Decode_DevIp failed " << KV(log_key::dev_id, dev_id);
                 continue;
             }
 
@@ -364,39 +418,45 @@ namespace Slic3r
             for (const auto& local_access_info : local_access_infos) {
                 if (GUI::wxGetApp().is_closing()) return;
 
+                // bind_detect is a hint, not a gate. It used to skip the device whenever the probe
+                // was not conclusive, so a sleeping printer or a transient network hiccup was
+                // enough to make a remembered LAN printer disappear from the list. Keep its data
+                // when it answers, otherwise log and connect with the persisted local info.
                 detectResult detectData;
-                auto result = agent->bind_detect(local_access_info.dev_ip, "secure", detectData);
+                const int    result        = agent->bind_detect(local_access_info.dev_ip, "secure", detectData);
+                const char*  reject_reason = nullptr;
                 if (result < 0) {
-                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": bind_detect failed code=" << result
-                                             << ", dev_id=" << QDTCrossTalk::Crosstalk_DevId(local_access_info.dev_id);
-                    continue;
-                }
-
-                if (detectData.dev_id.empty()) {
-                    detectData.dev_id = local_access_info.dev_id;
-                }
-                if (detectData.dev_name.empty()) {
-                    detectData.dev_name = local_access_info.dev_id;
-                }
-                if (detectData.dev_id != local_access_info.dev_id) {
-                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": detected dev_id mismatch, config dev_id="
-                                             << QDTCrossTalk::Crosstalk_DevId(local_access_info.dev_id)
-                                             << ", detected dev_id=" << QDTCrossTalk::Crosstalk_DevId(detectData.dev_id);
-                    continue;
-                }
-
-                if (detectData.connect_type != "farm") {
-                    if (detectData.bind_state == "occupied") {
-                        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": the device is already occupied, dev_id="
-                                                 << QDTCrossTalk::Crosstalk_DevId(local_access_info.dev_id);
-                        continue;
+                    reject_reason = "bind_detect failed";
+                } else {
+                    if (detectData.dev_id.empty()) {
+                        detectData.dev_id = local_access_info.dev_id;
+                    }
+                    if (detectData.dev_name.empty()) {
+                        detectData.dev_name = local_access_info.dev_id;
                     }
 
-                    if (detectData.connect_type == "cloud") {
-                        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": the device is cloud, dev_id="
-                                                 << QDTCrossTalk::Crosstalk_DevId(local_access_info.dev_id);
-                        continue;
+                    if (detectData.dev_id != local_access_info.dev_id) {
+                        reject_reason = "detected dev_id mismatch";
+                    } else if (detectData.connect_type != "farm") {
+                        if (detectData.bind_state == "occupied") {
+                            reject_reason = "the device is already occupied";
+                        } else if (detectData.connect_type == "cloud") {
+                            reject_reason = "the device is cloud";
+                        }
                     }
+                }
+
+                if (reject_reason) {
+                    BOOST_LOG_TRIVIAL(warning) << reject_reason << ", code=" << result << ", falling back to the persisted local info "
+                                               << KV(log_key::dev_id, local_access_info.dev_id) << "detected "
+                                               << KV(log_key::dev_id, detectData.dev_id);
+
+                    detectData              = detectResult();
+                    detectData.dev_id       = local_access_info.dev_id;
+                    detectData.dev_name     = local_access_info.dev_id;
+                    detectData.connect_type = "lan";
+                    detectData.bind_state   = "free";
+                    detectData.model_id     = DevPrinterConfigUtil::get_model_id_by_dev_id(local_access_info.dev_id);
                 }
 
                 GUI::wxGetApp().CallAfter([detectData, local_access_info]() {
@@ -424,7 +484,7 @@ namespace Slic3r
             return -1;
         }
 
-        // BOOST_LOG_TRIVIAL(trace) << "DeviceManager::query_bind_status";
+        BOOST_LOG_TRIVIAL(trace);
         std::map<std::string, MachineObject*>::iterator it;
         std::vector<std::string> query_list;
         for (it = localMachineList.begin(); it != localMachineList.end(); it++)
@@ -466,6 +526,7 @@ namespace Slic3r
             }
             catch (...)
             {
+                BOOST_LOG_TRIVIAL(warning) << current_exception_message();
                 ;
             }
         }
@@ -497,7 +558,7 @@ namespace Slic3r
 
     void DeviceManager::clean_user_info()
     {
-        // BOOST_LOG_TRIVIAL(trace) << "DeviceManager::clean_user_info";
+        BOOST_LOG_TRIVIAL(trace);
         // reset selected_machine
         selected_machine = "";
         local_selected_machine = "";
@@ -517,26 +578,81 @@ namespace Slic3r
         userMachineList.clear();
     }
 
+//y87
+    static thread_local bool s_qds_select_syncing = false;
+
+    static void qds_select_device_on_device_page(const std::string& dev_id)
+    {
+        if (dev_id.empty() || s_qds_select_syncing) { return; }
+        s_qds_select_syncing = true;
+
+        if (Slic3r::GUI::QDSDeviceManager* qds = Slic3r::GUI::wxGetApp().qdsdevmanager) {
+            std::shared_ptr<Slic3r::GUI::QDSDevice> selected = qds->getSelectedDevice();
+            if (!selected || selected->m_id != dev_id) { qds->setSelected(dev_id); }
+        }
+
+        auto select_in_view = [dev_id]() {
+            const bool prev_syncing = s_qds_select_syncing;
+            s_qds_select_syncing = true; // the device transition re-enters set_selected_machine()
+            if (Slic3r::GUI::MainFrame* main_frame = Slic3r::GUI::wxGetApp().mainframe) {
+                if (Slic3r::GUI::QDSPrinterWebView* view = main_frame->m_printer_view) {
+                    view->select_device_by_id(dev_id);
+                }
+            }
+            s_qds_select_syncing = prev_syncing;
+        };
+
+        if (wxThread::IsMain()) {
+            select_in_view();
+        }
+        else if (wxTheApp != nullptr && wxEventLoopBase::GetActive() != nullptr) {
+            // the view is a wx widget: a worker thread (login / device list refresh) can only queue it
+            Slic3r::GUI::wxGetApp().CallAfter(std::move(select_in_view));
+        }
+
+        s_qds_select_syncing = false;
+    }
+//y87
+
     bool DeviceManager::set_selected_machine(std::string dev_id)
     {
-        BOOST_LOG_TRIVIAL(info) << "set_selected_machine=" << QDTCrossTalk::Crosstalk_DevId(dev_id)
-            << " cur_selected=" << QDTCrossTalk::Crosstalk_DevId(selected_machine);
+        BOOST_LOG_TRIVIAL(info) << "set_selected_machine= " << KV(log_key::dev_id, dev_id) << "cur_selected= "
+                                << KV(log_key::dev_id, selected_machine);
         auto my_machine_list = get_my_machine_list();
         auto it = my_machine_list.find(dev_id);
 
         // Check the dev_id is in my_machine_list
         if (!dev_id.empty() && it == my_machine_list.end()) {
-            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": "
-                << QDTCrossTalk::Crosstalk_DevId(dev_id) << " not in my_machine_list";
+            BOOST_LOG_TRIVIAL(error) << KV(log_key::dev_id, dev_id) << "not in my_machine_list";
 
             static std::unordered_set<std::string> s_unknown_devs;
             if (s_unknown_devs.find(dev_id) == s_unknown_devs.end()) {
                 s_unknown_devs.insert(dev_id);
-                BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << boost::stacktrace::stacktrace();
+                BOOST_LOG_TRIVIAL(error) << boost::stacktrace::stacktrace();
             };
 
             return false;
         };
+
+
+        //y86
+        if (it != my_machine_list.end() && it->second->is_qds_device)
+        {
+            //lp02
+            // if (selected_machine != dev_id) { OnSelectedMachineChanged(selected_machine, dev_id); }
+            // selected_machine = dev_id;
+            if (selected_machine != dev_id) {
+                const auto old_id = selected_machine;
+                selected_machine = dev_id;
+                OnSelectedMachineChanged(old_id, dev_id);
+            }
+
+            //y87 select the same machine on the device page (QDSDeviceManager / QDSPrinterWebView)
+            qds_select_device_on_device_page(dev_id);
+            
+            record_user_last_machine(selected_machine);
+            return true;
+        }
 
         // disconnect last if dev_id difference from previous one
         auto last_selected = my_machine_list.find(selected_machine);
@@ -559,8 +675,7 @@ namespace Slic3r
                 // same dev_id, cloud => reset update time
                 if (it->second->connection_type() != "lan")
                 {
-                    BOOST_LOG_TRIVIAL(info) << "set_selected_machine: same cloud machine, dev_id =" << QDTCrossTalk::Crosstalk_DevId(dev_id)
-                        << ", just reset update time";
+                    BOOST_LOG_TRIVIAL(info) << "same cloud machine " << KV(log_key::dev_id, dev_id) << "just reset update time";
 
                     // only reset update time
                     it->second->reset_update_time();
@@ -573,8 +688,7 @@ namespace Slic3r
                 // same dev_id, lan => disconnect and reconnect
                 else
                 {
-                    BOOST_LOG_TRIVIAL(info) << "set_selected_machine: same lan machine, dev_id =" << QDTCrossTalk::Crosstalk_DevId(dev_id)
-                        << ", disconnect and reconnect";
+                    BOOST_LOG_TRIVIAL(info) << "same lan machine " << KV(log_key::dev_id, dev_id) << "disconnect and reconnect";
 
                     // lan mode printer reconnect printer
                     if (m_agent)
@@ -596,13 +710,13 @@ namespace Slic3r
                 {
                     if (it->second->connection_type() != "lan" || it->second->connection_type().empty())
                     {
-                        BOOST_LOG_TRIVIAL(info) << "set_selected_machine: select new cloud machine, dev_id =" << QDTCrossTalk::Crosstalk_DevId(dev_id);
+                        BOOST_LOG_TRIVIAL(info) << "select new cloud machine " << KV(log_key::dev_id, dev_id);
                         m_agent->set_user_selected_machine(dev_id);
                         it->second->reset();
                     }
                     else
                     {
-                        BOOST_LOG_TRIVIAL(info) << "set_selected_machine: select new lan machine, dev_id =" << QDTCrossTalk::Crosstalk_DevId(dev_id);
+                        BOOST_LOG_TRIVIAL(info) << "select new lan machine " << KV(log_key::dev_id, dev_id);
                         it->second->reset();
 #if !QDT_RELEASE_TO_PUBLIC
                         it->second->connect(Slic3r::GUI::wxGetApp().app_config->get("enable_ssl_for_mqtt") == "true" ? true : false);
@@ -629,6 +743,16 @@ namespace Slic3r
 
     MachineObject* DeviceManager::get_selected_machine()
     {
+        //y86
+        if (selected_machine.empty()) return nullptr;
+        {
+            auto it = localMachineList.find(selected_machine);
+            if (it != localMachineList.end() && it->second != nullptr && it->second->is_qds_device)
+            {
+                return it->second;
+            }
+        }
+
         //y76
         return nullptr;
 
@@ -655,7 +779,7 @@ namespace Slic3r
         for (auto it = userMachineList.begin(); it != userMachineList.end(); it++)
         {
             dev_list.push_back(it->first);
-            // BOOST_LOG_TRIVIAL(trace) << "add_user_subscribe: " << QDTCrossTalk::Crosstalk_DevId(it->first);
+            BOOST_LOG_TRIVIAL(trace) << KV(log_key::dev_id, it->first);
         }
         m_agent->add_subscribe(dev_list);
     }
@@ -668,7 +792,7 @@ namespace Slic3r
         for (auto it = userMachineList.begin(); it != userMachineList.end(); it++)
         {
             dev_list.push_back(it->first);
-            // BOOST_LOG_TRIVIAL(trace) << "del_user_subscribe: " << QDTCrossTalk::Crosstalk_DevId(it->first);
+            BOOST_LOG_TRIVIAL(trace) << KV(log_key::dev_id, it->first);
         }
         m_agent->del_subscribe(dev_list);
     }
@@ -682,10 +806,10 @@ namespace Slic3r
             if (it != selected_machine)
             {
                 unsub_list.push_back(it);
-                // BOOST_LOG_TRIVIAL(trace) << "subscribe_device_list: unsub dev id = " << QDTCrossTalk::Crosstalk_DevId(it);
+                BOOST_LOG_TRIVIAL(trace) << "unsub " << KV(log_key::dev_id, it);
             }
         }
-        // BOOST_LOG_TRIVIAL(trace) << "subscribe_device_list: unsub_list size = " << unsub_list.size();
+        BOOST_LOG_TRIVIAL(trace) << "unsub_list size = " << unsub_list.size();
 
         if (!selected_machine.empty())
         {
@@ -694,9 +818,9 @@ namespace Slic3r
         for (auto& it : dev_list)
         {
             subscribe_list_cache.push_back(it);
-            // BOOST_LOG_TRIVIAL(trace) << "subscribe_device_list: sub dev id = " << QDTCrossTalk::Crosstalk_DevId(it);
+            BOOST_LOG_TRIVIAL(trace) << "sub " << KV(log_key::dev_id, it);
         }
-        // BOOST_LOG_TRIVIAL(trace) << "subscribe_device_list: sub_list size = " << subscribe_list_cache.size();
+        BOOST_LOG_TRIVIAL(trace) << "sub_list size = " << subscribe_list_cache.size();
         if (!unsub_list.empty())
             m_agent->del_subscribe(unsub_list);
         if (!dev_list.empty())
@@ -717,7 +841,9 @@ namespace Slic3r
 
         for (auto it = localMachineList.begin(); it != localMachineList.end(); it++)
         {
-            if (it->second && it->second->has_access_right() && it->second->is_avaliable() && it->second->is_lan_mode_printer())
+            //y87
+            //if (it->second && it->second->has_access_right() && it->second->is_avaliable() && it->second->is_lan_mode_printer())
+            if (it->second && it->second->has_access_right() && it->second->is_avaliable())
             {
                 // remove redundant in userMachineList
                 if (result.find(it->first) == result.end())
@@ -753,7 +879,7 @@ namespace Slic3r
 
     void DeviceManager::modify_device_name(std::string dev_id, std::string dev_name)
     {
-        // BOOST_LOG_TRIVIAL(trace) << "modify_device_name";
+        BOOST_LOG_TRIVIAL(trace);
         if (m_agent)
         {
             int result = m_agent->modify_printer_name(dev_id, dev_name);
@@ -764,7 +890,7 @@ namespace Slic3r
         }
     }
 
-    void DeviceManager::parse_user_print_info(std::string body)
+    bool DeviceManager::parse_user_print_info(std::string body)
     {
         if (device_subseries.size() <= 0) {
             device_subseries = DevPrinterConfigUtil::get_all_subseries();
@@ -773,7 +899,7 @@ namespace Slic3r
             }
         }
 
-        // BOOST_LOG_TRIVIAL(trace) << "DeviceManager::parse_user_print_info";
+        BOOST_LOG_TRIVIAL(trace);
         std::lock_guard<std::mutex> lock(listMutex);
         std::set<std::string> new_list;
         try
@@ -781,7 +907,7 @@ namespace Slic3r
             json j = json::parse(body);
 
 #if !QDT_RELEASE_TO_PUBLIC
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": " << QDTCrossTalk::Crosstalk_JsonLog(j);
+            BOOST_LOG_TRIVIAL(info) << j;
 #endif
 
             if (j.contains("devices") && !j["devices"].is_null())
@@ -793,8 +919,34 @@ namespace Slic3r
                     if (!elem["dev_id"].is_null())
                     {
                         dev_id = elem["dev_id"].get<std::string>();
-                        new_list.insert(dev_id);
                     }
+
+                    std::string resolved_type;
+                    if (elem.contains("dev_model_name") && !elem["dev_model_name"].is_null()) {
+                        auto printer_type = elem["dev_model_name"].get<std::string>();
+                        for (const std::pair<std::string, std::vector<std::string>> &pair : device_subseries) {
+                            auto it = std::find(pair.second.begin(), pair.second.end(), printer_type);
+                            if (it != pair.second.end())
+                            {
+                                resolved_type = Slic3r::_parse_printer_type(pair.first);
+                                break;
+                            }
+                            else
+                            {
+                                resolved_type = Slic3r::_parse_printer_type(printer_type);
+                            }
+                        }
+                    }
+                    if (resolved_type.empty())
+                        resolved_type = DevPrinterConfigUtil::get_printer_type_by_dev_id(dev_id);
+                    if (!DevPrinterConfigUtil::is_printer_visible_in_this_build(resolved_type)) {
+                        BOOST_LOG_TRIVIAL(info) << "skip printer without fdm mode, type=" << resolved_type << " " << KV(log_key::dev_id, dev_id);
+                        continue;
+                    }
+
+                    if (!dev_id.empty())
+                        new_list.insert(dev_id);
+
                     std::map<std::string, MachineObject*>::iterator iter = userMachineList.find(dev_id);
                     if (iter != userMachineList.end())
                     {
@@ -825,21 +977,8 @@ namespace Slic3r
                         obj->set_dev_name(elem["dev_name"].get<std::string>());
                     if (!elem["dev_online"].is_null())
                         obj->m_is_online = elem["dev_online"].get<bool>();
-                    if (elem.contains("dev_model_name") && !elem["dev_model_name"].is_null()) {
-                        auto printer_type = elem["dev_model_name"].get<std::string>();
-                        for (const std::pair<std::string, std::vector<std::string>> &pair : device_subseries) {
-                            auto it = std::find(pair.second.begin(), pair.second.end(), printer_type);
-                            if (it != pair.second.end())
-                            {
-                                obj->printer_type = Slic3r::_parse_printer_type(pair.first);
-                                break;
-                            }
-                            else
-                            {
-                                obj->printer_type = Slic3r::_parse_printer_type(printer_type);
-                            }
-                        }
-                    }
+                    if (!resolved_type.empty())
+                        obj->printer_type = resolved_type;
                     if (!elem["task_status"].is_null())
                         obj->iot_print_status = elem["task_status"].get<std::string>();
                     if (elem.contains("dev_access_code") && !elem["dev_access_code"].is_null())
@@ -867,22 +1006,35 @@ namespace Slic3r
         }
         catch (std::exception& e)
         {
-            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << " exception=" << e.what();
+            BOOST_LOG_TRIVIAL(error) << "exception=" << e.what();
+            return false;
         }
+
+        return true;
     }
 
-    void DeviceManager::update_user_machine_list_info()
+    void DeviceManager::update_user_machine_list_info(std::function<void(bool)> on_completed)
     {
-        if (!m_agent) return;
+        if (!m_agent || !m_agent->is_user_login()) {
+            if (on_completed) {
+                Slic3r::GUI::wxGetApp().CallAfter([on_completed]() { on_completed(false); });
+            }
+            return;
+        }
 
-        BOOST_LOG_TRIVIAL(debug) << "update_user_machine_list_info";
+        BOOST_LOG_TRIVIAL(debug);
         unsigned int http_code;
         std::string body;
         int result = m_agent->get_user_print_info(&http_code, &body);
         if (result == 0) {
-            Slic3r::GUI::wxGetApp().CallAfter([this, body]() {
-                parse_user_print_info(body);
+            Slic3r::GUI::wxGetApp().CallAfter([this, body, on_completed]() {
+                const bool parsed = parse_user_print_info(body);
+                if (on_completed) {
+                    on_completed(parsed);
+                }
             });
+        } else if (on_completed) {
+            Slic3r::GUI::wxGetApp().CallAfter([on_completed]() { on_completed(false); });
         }
     }
 
@@ -900,7 +1052,9 @@ namespace Slic3r
             if (!user_last_machine.empty()) {
                 return  user_last_machine;
             } else {
-                return m_agent->get_user_selected_machine();
+                //y87
+                return "";
+                //return m_agent->get_user_selected_machine();
             }
         }
 
@@ -909,16 +1063,14 @@ namespace Slic3r
 
     void DeviceManager::load_last_machine()
     {
-        if (userMachineList.empty()) return;
-        else if (userMachineList.size() == 1) {
-            this->set_selected_machine(userMachineList.begin()->second->get_dev_id());
+        const auto my_machine_list = get_my_machine_list();
+        if (my_machine_list.empty()) return;
+
+        const auto& last_monitor_machine = get_user_last_machine();
+        if (my_machine_list.find(last_monitor_machine) != my_machine_list.end()) {
+            set_selected_machine(last_monitor_machine);
         } else {
-            const auto& last_monitor_machine = get_user_last_machine();
-            if (userMachineList.find(last_monitor_machine) != userMachineList.end()) {
-                set_selected_machine(last_monitor_machine);
-            } else {
-                this->set_selected_machine(userMachineList.begin()->second->get_dev_id());
-            }
+            set_selected_machine(my_machine_list.begin()->second->get_dev_id());
         }
     }
 
@@ -941,9 +1093,8 @@ namespace Slic3r
                                                  const std::string& /*new_dev_id*/)
     {
         if (MachineObject* obj_ = get_selected_machine()) {
-            //y76
-            //GUI::wxGetApp().sidebar().reset_fila_switch();
-            //GUI::wxGetApp().sidebar().update_sync_status(obj_);
+            GUI::wxGetApp().sidebar().reset_fila_switch();
+            GUI::wxGetApp().sidebar().update_sync_status(obj_);
             GUI::wxGetApp().sidebar().load_ams_list(obj_);
         };
 
@@ -961,6 +1112,65 @@ namespace Slic3r
     {
         for (auto obj : this->userMachineList) { obj.second->reload_printer_settings(); };
     }
+
+//y87
+    MachineObject* DeviceManager::insert_qds_device(const std::string& dev_id, const std::string& dev_name,
+                                                    const std::string& dev_ip, const std::string& printer_type, const bool is_maker_device)
+    {
+        if (dev_id.empty()) { return nullptr; }
+
+        auto it = localMachineList.find(dev_id);
+        if (it != localMachineList.end() && it->second) {
+            MachineObject* obj = it->second;
+            obj->is_qds_device = true;
+            if (!dev_name.empty()) { obj->set_dev_name(dev_name); }
+            if (!dev_ip.empty()) { obj->set_dev_ip(dev_ip); }
+            if (!printer_type.empty()) { obj->printer_type = printer_type; }
+            return obj;
+        }
+
+        MachineObject* obj = new MachineObject(this, m_agent, dev_name, dev_id, dev_ip);
+        obj->is_qds_device = true;
+        if (!printer_type.empty()) { obj->printer_type = printer_type; }
+        //y87
+        obj->GetInfo()->SetConnectionType(is_maker_device ? "cloud" : "lan");
+        
+        obj->bind_state     = "free";
+        obj->bind_sec_link  = "secure";
+        obj->m_is_online    = true;
+        obj->qds_link_state = "offline";
+        obj->set_access_code("qds", false);
+
+        localMachineList[dev_id] = obj;
+        BOOST_LOG_TRIVIAL(info) << "Insert QDS machine object " << KV(log_key::dev_id, dev_id) << KV(log_key::dev_ip, dev_ip);
+        return obj;
+    }
+
+    void DeviceManager::erase_qds_device(const std::string& dev_id)
+    {
+        auto it = localMachineList.find(dev_id);
+        if (it == localMachineList.end() || !it->second || !it->second->is_qds_device) { return; }
+
+        MachineObject* obj = it->second;
+        localMachineList.erase(it);
+        if (selected_machine == dev_id) { selected_machine.clear(); }
+        if (local_selected_machine == dev_id) { local_selected_machine.clear(); }
+        delete obj;
+        BOOST_LOG_TRIVIAL(info) << "Erase QDS machine object " << KV(log_key::dev_id, dev_id);
+    }
+
+    void DeviceManager::clear_qds_selected_machine()
+    {
+        if (selected_machine.empty()) { return; }
+
+        auto it = localMachineList.find(selected_machine);
+        if (it == localMachineList.end() || !it->second || !it->second->is_qds_device) { return; }
+
+        OnSelectedMachineChanged(selected_machine, "");
+        selected_machine.clear();
+        BOOST_LOG_TRIVIAL(info) << "Clear QDS selected machine";
+    }
+//y87
 
 
     DeviceManagerRefresher::DeviceManagerRefresher(DeviceManager* manger) : wxObject()
@@ -989,6 +1199,9 @@ namespace Slic3r
         MachineObject* obj = m_manager->get_selected_machine();
         if (!obj) { return; }
 
+        //y86
+        if (obj->is_qds_device) { return; }
+
         // check valid machine
         if (obj && m_manager->get_my_machine(obj->get_dev_id()) == nullptr)
         {
@@ -1006,11 +1219,18 @@ namespace Slic3r
             }
             catch (...)
             {
+                BOOST_LOG_TRIVIAL(warning) << current_exception_message();
                 ;
             }
         }
 
         // certificate
         agent->install_device_cert(obj->get_dev_id(), obj->is_lan_mode_printer());
+
+        // Temporary startup helper: force switch to Device tab after window is shown.
+        static bool startup_device_tab_forced = false;
+        if (startup_device_tab_forced) {
+            Slic3r::GUI::wxGetApp().mainframe->jump_to_monitor();
+        }
     }
 }

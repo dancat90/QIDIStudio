@@ -1,4 +1,4 @@
-#ifndef slic3r_GUI_DeviceButton2_hpp_
+﻿#ifndef slic3r_GUI_DeviceButton2_hpp_
 #define slic3r_GUI_DeviceButton2_hpp_
 
 #include "../wxExtensions.hpp"

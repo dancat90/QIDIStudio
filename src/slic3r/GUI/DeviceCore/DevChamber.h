@@ -22,6 +22,10 @@ public: // getter
     float GetChamberTemp() const { return m_temp; };
     float GetChamberTempTarget() const { return m_temp_target; };
 
+    //y86
+    void SetQDSTemp(float current, float target) { m_temp = current; m_temp_target = target; }
+    void SetQDSSupport(bool has_chamber, bool temp_display, bool temp_edit = false);
+
 public:
     // setter
     void ParseChamber(const json &print_json);

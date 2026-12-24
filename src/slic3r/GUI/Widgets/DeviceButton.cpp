@@ -294,11 +294,12 @@ void DeviceButton::render(wxDC &dc)
         const wxString state_text = m_state_text.Lower();
         const bool is_online = !state_text.empty() && state_text != "offline" && state_text != "error" && state_text != "unauthorized";
         const wxColour dot_color = is_online ? wxColour(0, 204, 102) : wxColour(166, 166, 166);
+        //lp01
+        const wxSize name_ext = dc.GetTextExtent(m_name_text);
         dc.SetBrush(wxBrush(dot_color));
         dc.SetPen(wxPen(dot_color));
-        dc.DrawCircle(14, rcContent.y + 15, 3);
-
-        dc.DrawText(m_name_text, 32, rcContent.y+5);
+        dc.DrawCircle(FromDIP(14), GetClientSize().y / 2, FromDIP(3));
+        dc.DrawText(m_name_text, FromDIP(32), GetClientSize().y / 2 - name_ext.y / 2);
         
         //cj_2
 //         if (m_isSelected) {

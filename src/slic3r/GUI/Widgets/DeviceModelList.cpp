@@ -1,4 +1,4 @@
-﻿
+
 
 #include "DeviceModelList.hpp"
 #include "FileListDownloadTintFrame.hpp"

@@ -1,4 +1,4 @@
-﻿#ifndef slic3r_GUI_DeviceModelList_hpp_
+#ifndef slic3r_GUI_DeviceModelList_hpp_
 #define slic3r_GUI_DeviceModelList_hpp_
 
 #include <wx/wx.h>

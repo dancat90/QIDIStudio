@@ -19,6 +19,14 @@ int DevChamber::GetChamberTempEditMax() const { return m_owner->GetConfig()->Get
 
 int DevChamber::GetChamberTempSwitchHeat() const { return m_owner->GetConfig()->GetChamberTempSwitchHeat(); }
 
+//y86
+void DevChamber::SetQDSSupport(bool has_chamber, bool temp_display, bool temp_edit)
+{
+    if (DevConfig* config = m_owner->GetConfig()) {
+        config->SetQDSChamberSupport(has_chamber, temp_display, temp_edit);
+    }
+}
+
 void DevChamber::ParseChamber(const json &print_json)
 {
     ParseChamberV1_0(print_json);
@@ -37,7 +45,6 @@ void DevChamber::ParseChamberV2_0(const json &print_json)
         const json &device_jj = print_json["device"];
         if (device_jj.contains("ctc")) {
             const json &ctc   = device_jj["ctc"];
-            int         state = DevUtil::get_flag_bits(ctc["state"].get<int>(), 0, 4);
             if (ctc.contains("info")) {
                 const json &info = ctc["info"];
                 m_temp           = DevUtil::get_flag_bits(info["temp"].get<int>(), 0, 16);

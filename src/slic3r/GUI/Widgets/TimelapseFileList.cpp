@@ -735,7 +735,7 @@ void TimelapseFileListCtrl::show_loading_state()
 {
     if (!m_state_panel || !m_state_text)
         return;
-    m_state_text->SetLabel(wxString::FromUTF8("Timelapse is loading.."));
+    m_state_text->SetLabel(_L("Timelapse is loading.."));
     m_state_text->SetForegroundColour(timelapse_file_list_header_text_colour());
     m_state_panel->Show();
     m_mainSizer->Layout();
@@ -746,7 +746,7 @@ void TimelapseFileListCtrl::show_load_failed_state()
 {
     if (!m_state_panel || !m_state_text)
         return;
-    m_state_text->SetLabel(wxString::FromUTF8("Get timelapse list failed, please refresh~"));
+    m_state_text->SetLabel(_L("Get timelapse list failed, please refresh~"));
     m_state_text->SetForegroundColour(timelapse_file_list_header_text_colour());
     m_state_panel->Show();
     m_mainSizer->Layout();

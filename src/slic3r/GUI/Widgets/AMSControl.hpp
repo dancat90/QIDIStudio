@@ -29,6 +29,8 @@ public:
     ~AMSControl();
 
     void on_retry();
+    void dismiss_filament_hint(const std::string& ams_id, const std::string& slot_id);
+    void show_filament_hint(const std::string& ams_id, const std::string& slot_id);
 
 protected:
     std::string  m_current_ams;
@@ -132,6 +134,11 @@ protected:
     ::StepIndicator *m_filament_vt_load_step {nullptr};
 
     Button *m_button_extruder_feed {nullptr};
+    //dk14 Filament command waiting state and business availability state.
+    bool m_filament_pending{ false };
+    bool m_load_enabled{ false };
+    bool m_unload_enabled{ false };
+    bool m_eject_enabled{ false };
     Button *m_button_extruder_back {nullptr};
     //cj_3
     Button *m_button_extruder_eject {nullptr};
@@ -146,7 +153,6 @@ protected:
 
     AmsHumidityTipPopup m_Humidity_tip_popup;
     uiAmsPercentHumidityDryPopup* m_percent_humidity_dry_popup;
-    AMSDryCtrWin* m_ams_dry_ctr_win;
 
 public:
     std::string GetCurentAms();
@@ -169,6 +175,9 @@ public:
     void EnableUnLoadFilamentBtn(bool enable, const std::string& ams_id, const std::string& can_id,const wxString& tips);
     //cj_3
     void EnableEjectFilamentBtn(bool enable, const std::string& ams_id, const std::string& can_id, const wxString& tips);
+    //dk14
+    void SetFilamentPending(bool pending);
+    void EnableRfid(bool enable);
 
 
     void EnterNoneAMSMode();
@@ -183,7 +192,6 @@ public:
     void CreateAmsDoubleNozzle(const std::string &series_name, const std::string& printer_type);
     void CreateAmsSingleNozzle(const std::string &series_name, const std::string &printer_type);
     void ClearAms();
-    void UpdateAmsDryControl(MachineObject* obj);
     void UpdateAms(const std::string   &series_name,
                    const std::string   &printer_type,
                    std::vector<AMSinfo> ams_info,

@@ -28,4 +28,4 @@ const spools: Spool[] = [
 
 const vendors = buildVendorOptions(presets, ['Overture'], spools);
 
-assert.deepEqual(vendors, ['QIDI', 'Generic', 'HATCHBOX', 'Overture']);
+assert.deepEqual(vendors, ['QIDI', 'Bambu Lab', 'Generic', 'HATCHBOX', 'Overture']);

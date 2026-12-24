@@ -10,6 +10,8 @@
 #include "../StatusPanel.hpp"
 
 #include <wx/stattext.h>
+//lp01
+#include <wx/menu.h>
 #include <wx/dcclient.h>
 #include <wx/display.h>
 #include <wx/filename.h>
@@ -722,9 +724,40 @@ void ModelFileListRow::on_right_down(wxMouseEvent& e)
 void ModelFileListRow::show_row_context_menu(const wxPoint& screen_pt)
 {
     const bool dl = is_file_downloading();
+    
+//lp01
+#ifdef __WXOSX__
+    enum : int { id_print = wxID_HIGHEST + 100, id_download, id_delete, id_reveal_local };
+    wxMenu menu;
+    menu.Append(id_print, _L("Print"))->Enable(!dl);
+    menu.Append(id_download, _L("Download"))->Enable(!dl && !m_local_copy_exists);
+    menu.Append(id_delete, _L("Delete"))->Enable(!dl);
+    menu.Append(id_reveal_local, _L("Open Folder"))->Enable(!dl && m_local_copy_exists);
+    menu.Bind(wxEVT_MENU, [this](wxCommandEvent& e) {ModelFileListCommandType cmd;
+        switch (e.GetId()) {
+        case id_print:        cmd = ModelFileListCommandType::Print;       break;
+        case id_download:     cmd = ModelFileListCommandType::Download;    break;
+        case id_delete:       cmd = ModelFileListCommandType::Delete;      break;
+        case id_reveal_local: cmd = ModelFileListCommandType::RevealLocal; break;
+        default: return;
+        }
+        wxString payload = m_storage_path;
+        if (cmd == ModelFileListCommandType::Download) {
+            //y83
+            auto json_path                 = nlohmann::json::object();
+            json_path["storage_path"]      = m_storage_path.ToStdString(wxConvUTF8);
+            json_path["printer_file_path"] = m_printer_file_path.ToStdString(wxConvUTF8);
+            payload = wxString::FromUTF8(json_path.dump());
+        }
+        if (m_host)
+            m_host->post_list_command(cmd, payload);
+    });
+    PopupMenu(&menu, ScreenToClient(screen_pt));
+#else
     //cj_4
     auto* pop = new FileListContextMenuPopup(this, m_host, m_storage_path, dl, m_local_copy_exists, m_printer_file_path);
     pop->PopupAt(screen_pt);
+#endif
 }
 
 void ModelFileListRow::set_local_copy_exists(bool exists)
@@ -1024,7 +1057,7 @@ void ModelFileListView::show_loading_state()
 {
     if (!m_state_panel || !m_state_text)
         return;
-    m_state_text->SetLabel(wxString::FromUTF8("Model is loading.."));
+    m_state_text->SetLabel(_L("Model is loading.."));
     m_state_text->SetForegroundColour(file_list_primary_text_colour());
     m_state_panel->Show();
     m_main_sizer->Layout();
@@ -1035,7 +1068,7 @@ void ModelFileListView::show_load_failed_state()
 {
     if (!m_state_panel || !m_state_text)
         return;
-    m_state_text->SetLabel(wxString::FromUTF8("Get model list faied, please refresh~"));
+    m_state_text->SetLabel(_L("Get model list faied, please refresh~"));
     m_state_text->SetForegroundColour(file_list_primary_text_colour());
     m_state_panel->Show();
     m_main_sizer->Layout();

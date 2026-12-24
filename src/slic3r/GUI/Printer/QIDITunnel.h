@@ -37,6 +37,19 @@ typedef void* QIDI_Tunnel;
 
 typedef void (*Logger)(void * context, int level, tchar const* msg);
 
+typedef struct __PlayerEventC
+{
+    const char* event_name;
+    const char* module;
+    const char* phase;
+    const char* result;
+    const char* error_code;
+    const char* error_message;
+    const char* event_data_body;
+} PlayerEventC;
+
+typedef void (*TrackReporter)(void* context, const PlayerEventC* event);
+
 typedef enum __QIDI_StreamType
 {
     VIDE,
@@ -87,6 +100,8 @@ typedef struct __QIDI_StreamInfo
     unsigned char const * format_buffer;
 } QIDI_StreamInfo;
 
+typedef void (*StreamInfoCallback)(void *context, QIDI_StreamInfo *info);
+
 typedef enum __QIDI_SampleFlag
 {
     f_sync = 1
@@ -109,6 +124,17 @@ typedef enum __QIDI_Error
     QIDI_buffer_limit
 } QIDI_Error;
 
+typedef struct __QIDI_SessionStat
+{
+    long long session_duration_ms;
+    long long freeze_total_duration_ms;
+    int       freeze_count;
+    float     avg_fps;
+    float     avg_bitrate_kbps;
+    float     avg_jitter_ms;
+    float     max_jitter_ms;
+} QIDI_SessionStat;
+
 #ifdef QIDI_DYNAMIC
 typedef struct __QIDILib {
 #endif
@@ -116,6 +142,10 @@ typedef struct __QIDILib {
 QIDI_EXPORT int QIDI_FUNC(QIDI_Create)(QIDI_Tunnel* tunnel, char const* path);
 
 QIDI_EXPORT void QIDI_FUNC(QIDI_SetLogger)(QIDI_Tunnel tunnel, Logger logger, void * context);
+
+QIDI_EXPORT void QIDI_FUNC(QIDI_SetStreamInfoCallback)(QIDI_Tunnel tunnel, StreamInfoCallback callback, void *context);
+
+QIDI_EXPORT void QIDI_FUNC(QIDI_SetTrackReporter)(QIDI_Tunnel tunnel, TrackReporter reporter, void* context);
 
 QIDI_EXPORT int QIDI_FUNC(QIDI_Open)(QIDI_Tunnel tunnel);
 
@@ -142,6 +172,8 @@ QIDI_EXPORT void QIDI_FUNC(QIDI_Close)(QIDI_Tunnel tunnel);
 QIDI_EXPORT void QIDI_FUNC(QIDI_Destroy)(QIDI_Tunnel tunnel);
 
 QIDI_EXPORT int QIDI_FUNC(QIDI_Init)();
+
+QIDI_EXPORT void QIDI_FUNC(QIDI_GetSessionStat)(QIDI_Tunnel tunnel, QIDI_SessionStat* stat);
 
 QIDI_EXPORT void QIDI_FUNC(QIDI_Deinit)();
 

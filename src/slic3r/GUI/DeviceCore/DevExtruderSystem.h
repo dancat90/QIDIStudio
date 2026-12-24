@@ -1,5 +1,6 @@
 #pragma once
 #include <optional>
+#include <string_view>
 #include "libslic3r/CommonDefs.hpp"
 
 #include "slic3r/Utils/json_diff.hpp"
@@ -12,6 +13,7 @@ namespace Slic3r
 
 //Previous definitions
 class MachineObject;
+class DevExtder;
 class DevExtderSystem;
 
 struct DevAmsSlotInfo
@@ -31,6 +33,28 @@ enum DevExtderSwitchState
     ES_SWITCHING,
     ES_SWITCHING_FAILED
 };
+
+enum class DevExtrusionDirection : int
+{
+    Unknown = -1,
+    Idle = 0,
+    Extruding = 1,
+    Retracting = 2
+};
+
+enum class DevRackExtruderVisualState : int
+{
+    Empty,
+    Clamped,
+    ClampedRetracting,
+    ClampedExtruding,
+    Picking,
+    Placing,
+    ClampedNoFilament
+};
+DevExtrusionDirection decode_extrusion_direction(unsigned int info);
+DevRackExtruderVisualState resolve_rack_extruder_visual_state(MachineObject* obj, const DevExtder& extruder);
+std::string_view rack_extruder_visual_state_key(DevRackExtruderVisualState state);// Stable key used to look the images in the machine's "rack_extruder_images" config.
 
 class DevExtder
 {
@@ -57,15 +81,19 @@ public:
     float          GetNozzleDiameter() const;
     NozzleDiameterType GetNozzleDiameterType() const;
 
+    std::optional<int> GetPickedNozzleAddrId() const;
+
     // temperature
     int  GetCurrentTemp() const { return m_cur_temp; }
     int  GetTargetTemp() const { return m_target_temp; }
 
     // filament
     bool             HasFilamentInExt() const { return m_ext_has_filament; }
+    DevExtrusionDirection GetExtrusionDirection() const { return m_extrusion_direction; }
     bool             HasFilamentInBuffer() const = delete; //{ return m_buffer_has_filament; }
     bool             HasFilamBackup() const { return !m_filam_bak.empty(); }
     std::vector<int> GetFilamBackup() const { return m_filam_bak; }
+    std::vector<std::vector<DevAmsSlotId>> GetBackupSlots() const;
     std::optional<DevFilamentStep> GetCurrentFilamentChangeStep() const { return m_current_filament_change_step; }
 
     // ams binding on current extruder
@@ -80,6 +108,13 @@ public:
 
     static int to_physical_extruder_id(int total_ext_count, int logical_extruder_id);
     static int to_logical_extruder_id(int total_ext_count, int physical_extruder_id);
+
+    //y86
+    void SetQDSTemp(int current, int target) { m_cur_temp = current; m_target_temp = target; }
+    //y87
+    void  SetQDSNozzleDiameter(float diameter) { if (diameter > 0.f) { m_qds_nozzle_diameter = diameter; } }
+    //lp02
+    void SetQDSHasFilament(bool value) { m_ext_has_filament = value; }
 
 private:
     void SetExtId(int val) { m_ext_id = val; }
@@ -101,6 +136,7 @@ private:
 
     // filament
     bool             m_ext_has_filament = false;
+    DevExtrusionDirection m_extrusion_direction = DevExtrusionDirection::Unknown;
     bool             m_buffer_has_filament = false;
     std::vector<int> m_filam_bak;// the refill filam
 
@@ -112,6 +148,9 @@ private:
     int m_ams_stat = 0;
     int m_rfid_stat = 0;
     std::optional<DevFilamentStep> m_current_filament_change_step;
+
+    //y87
+    float  m_qds_nozzle_diameter = 0.f;
 };
 
 // ExtderSystem is the extruder management system for the device.
@@ -173,6 +212,13 @@ public:
 
     // filament backup
     std::vector<DevAmsSlotId> GetBackupAmsSlotInGroup(const DevAmsSlotId& ams_slot_id); // query other ams_slot_id in same group
+
+    //y87
+    void                SetQDSNozzleTemp(int extder_id, int current, int target);
+    void                SetQDSNozzleDiameter(int extder_id, float diameter);
+    //lp02
+    void                SetQDSHasFilament(int extder_id, bool value);
+
 
 protected:
     void  AddExtder(const DevExtder& ext) { m_extders[ext.GetExtId()] = ext; };

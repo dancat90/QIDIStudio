@@ -1,4 +1,4 @@
-//**********************************************************/
+﻿//**********************************************************/
 /* File: uiAmsHumidityPopup.cpp
 *  Description: The popup with DevAms Humidity
 *
@@ -19,8 +19,8 @@
 
 namespace Slic3r { namespace GUI {
 
-uiAmsPercentHumidityDryPopup::uiAmsPercentHumidityDryPopup(wxWindow *parent)
-    : wxDialog(parent, wxID_ANY, "")
+uiAmsPercentHumidityDryPopup::uiAmsPercentHumidityDryPopup(wxWindow *parent, const wxPoint &pos)
+    : wxDialog(parent, wxID_ANY, "", pos)
 {
     Create();
 }
@@ -29,7 +29,9 @@ void uiAmsPercentHumidityDryPopup::Create()
 {
     // create images
     idle_img = ScalableBitmap(this, "box_drying", 16);
-    drying_img = ScalableBitmap(this, "dev_box_dry_ctr_heating_icon", 16);
+    //lp02
+    //drying_img = ScalableBitmap(this, "dev_box_dry_ctr_heating_icon", 16);
+    drying_img = ScalableBitmap(this, "dev_ams_dry_ctr_heating_icon", 16);
 
     // background 
     SetBackgroundColour(*wxWHITE);
@@ -37,7 +39,9 @@ void uiAmsPercentHumidityDryPopup::Create()
     // create title sizer
     wxSizer* title_sizer = new wxBoxSizer(wxHORIZONTAL);
 
-    Label* title = new Label(this, _L("Current AMS humidity"));
+    //lp02
+    //Label* title = new Label(this, _L("Current AMS humidity"));
+    Label* title = new Label(this, _L("Current BOX humidity"));
     title->SetForegroundColour(*wxBLACK);
     title->SetBackgroundColour(*wxWHITE);
     title->SetFont(Label::Head_18);
@@ -97,6 +101,15 @@ void uiAmsPercentHumidityDryPopup::Create()
     Refresh();
 }
 
+bool uiAmsPercentHumidityDryPopup::Show(bool show)
+{
+    if (show) {
+        wxGetApp().UpdateDlgDarkUI(this);
+        msw_rescale();
+    }
+    return wxDialog::Show(show);
+}
+
 void uiAmsPercentHumidityDryPopup::Update(int humidiy_level, int humidity_percent, int left_dry_time, float current_temperature)
 {
     if (m_humidity_level != humidiy_level || m_humidity_percent != humidity_percent ||
@@ -116,16 +129,8 @@ void uiAmsPercentHumidityDryPopup::UpdateContents()
     // humitidy image
     if (0 < m_humidity_level && m_humidity_level < 6)
     {
-        ScalableBitmap humitidy_image;
-        if (wxGetApp().dark_mode())
-        {
-            humitidy_image = ScalableBitmap(this, "hum_level" + std::to_string(m_humidity_level) + "_no_num_light", 64);
-        }
-        else
-        {
-            humitidy_image = ScalableBitmap(this, "hum_level" + std::to_string(m_humidity_level) + "_no_num_light", 64);
-        }
-
+        const std::string mode_suffix = wxGetApp().dark_mode() ? "_no_num_dark" : "_no_num_light";
+        ScalableBitmap humitidy_image(this, "hum_level" + std::to_string(m_humidity_level) + mode_suffix, 64);
         m_humidity_img->SetBitmap(humitidy_image.bmp());
     }
 

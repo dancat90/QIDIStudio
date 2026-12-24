@@ -14,6 +14,9 @@ public:
     float GetBedTemp() { return bed_temp; };
     float GetBedTempTarget() { return bed_temp_target; };
 
+    //y86
+    void SetQDSTemp(float current, float target) { bed_temp = current; bed_temp_target = target; }
+
 public:
 
     static void ParseV1_0(const json &print_json, DevBed *system);
