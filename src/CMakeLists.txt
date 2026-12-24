@@ -18,6 +18,23 @@ add_subdirectory(libigl)
 add_subdirectory(hints)
 add_subdirectory(mcut)
 
+set(SLIC3R_HAS_OPENMESHCRAFT_BOOLEAN FALSE CACHE INTERNAL "")
+if(SLIC3R_ENABLE_OPENMESHCRAFT_BOOLEAN)
+    # Prefer the Config installed by deps/OpenMeshCraft into the dependency
+    # prefix (same pattern as CGAL / TBB). No Find module under cmake/modules.
+    find_package(OpenMeshCraft QUIET CONFIG)
+    if(OpenMeshCraft_FOUND AND (TARGET OpenMeshCraft OR TARGET OpenMeshCraftBoolean))
+        set(SLIC3R_HAS_OPENMESHCRAFT_BOOLEAN TRUE CACHE INTERNAL "" FORCE)
+        message(STATUS "OpenMeshCraft boolean backend enabled.")
+    elseif(SLIC3R_ALLOW_MCUT_BOOLEAN)
+        message(STATUS "OpenMeshCraft package is unavailable; using MCUT (SLIC3R_ALLOW_MCUT_BOOLEAN=ON).")
+    else()
+        message(FATAL_ERROR
+            "OpenMeshCraft is required. "
+            "Install the package into CMAKE_PREFIX_PATH, or pass -DSLIC3R_ALLOW_MCUT_BOOLEAN=ON.")
+    endif()
+endif()
+
 # Adding libnest2d project for bin packing...
 add_subdirectory(libnest2d)
 
@@ -86,7 +103,7 @@ if (SLIC3R_GUI)
         list(FILTER wxWidgets_LIBRARIES EXCLUDE REGEX expat)
         list(APPEND wxWidgets_LIBRARIES ${EXPAT_LIBRARIES})
     endif ()
-    
+
     # This is an issue in the new wxWidgets cmake build, doesn't deal with librt
     find_library(LIBRT rt)
     if(LIBRT)
@@ -110,10 +127,24 @@ endif()
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/platform/msw/QIDIStudio.rc.in ${CMAKE_CURRENT_BINARY_DIR}/QIDIStudio.rc @ONLY)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/platform/msw/QIDIStudio.manifest.in ${CMAKE_CURRENT_BINARY_DIR}/QIDIStudio.manifest @ONLY)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/platform/osx/Info.plist.in ${CMAKE_CURRENT_BINARY_DIR}/Info.plist @ONLY)
+if (APPLE)
+    file(GLOB _i18n_dirs RELATIVE "${SLIC3R_RESOURCES_DIR}/i18n" "${SLIC3R_RESOURCES_DIR}/i18n/*")
+    set(MACOSX_BUNDLE_LOCALIZATIONS "")
+    foreach(_lang ${_i18n_dirs})
+        if(IS_DIRECTORY "${SLIC3R_RESOURCES_DIR}/i18n/${_lang}")
+            string(APPEND MACOSX_BUNDLE_LOCALIZATIONS "\t\t<string>${_lang}</string>\n")
+        endif()
+    endforeach()
+endif()
 if (WIN32)
-    add_library(QIDIStudio SHARED QIDIStudio.cpp QIDIStudio.hpp)
+    add_library(QIDIStudio SHARED QIDIStudio.cpp QIDIStudio.hpp CLIUtils.cpp CLIUtils.hpp)
 else ()
-    add_executable(QIDIStudio QIDIStudio.cpp QIDIStudio.hpp)
+    add_executable(QIDIStudio QIDIStudio.cpp QIDIStudio.hpp CLIUtils.cpp CLIUtils.hpp)
+endif ()
+
+# Apple clang 21 segfaults in the loop vectorizer (VPlanTransforms::narrowInterleaveGroups); see libslic3r/CMakeLists.txt.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+    set_source_files_properties(QIDIStudio.cpp PROPERTIES COMPILE_OPTIONS -fno-vectorize)
 endif ()
 
 if (MINGW)
@@ -192,6 +223,27 @@ if (WIN32)
 	
 	
 endif ()
+
+if (SLIC3R_GUI AND TARGET device_page_build)
+    add_dependencies(QIDIStudio device_page_build)
+    if (TARGET QIDIStudio_app_gui)
+        add_dependencies(QIDIStudio_app_gui device_page_build)
+    endif()
+endif()
+
+# On non-Xcode generators (Ninja / Unix Makefiles) CMake does not create a
+# .dSYM bundle automatically. Run dsymutil so builds still get standalone symbols.
+if (APPLE AND NOT XCODE)
+    if (CMAKE_MACOSX_BUNDLE)
+        set(_qdt_dsym_out "$<TARGET_BUNDLE_DIR:QIDIStudio>.dSYM")
+    else ()
+        set(_qdt_dsym_out "$<TARGET_FILE:QIDIStudio>.dSYM")
+    endif ()
+    add_custom_command(TARGET QIDIStudio POST_BUILD
+        COMMAND dsymutil "$<TARGET_FILE:QIDIStudio>" -o "${_qdt_dsym_out}"
+        COMMENT "Generating standalone dSYM"
+        VERBATIM)
+endif()
 
 # Link the resources dir to where Slic3r GUI expects it
 set(output_dlls_Release "")
@@ -312,4 +364,13 @@ else ()
         install(FILES ${output_sos_${build_type}} DESTINATION "${CMAKE_INSTALL_PREFIX}")
     endif()
     install(TARGETS QIDIStudio RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" BUNDLE DESTINATION ${CMAKE_INSTALL_BINDIR})
+    # Install the standalone .dSYM next to the app bundle
+    if (APPLE AND CMAKE_MACOSX_BUNDLE)
+        if (CMAKE_CONFIGURATION_TYPES)
+            set(_qdt_dsym_install "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/QIDIStudio.app.dSYM")
+        else ()
+            set(_qdt_dsym_install "${CMAKE_CURRENT_BINARY_DIR}/QIDIStudio.app.dSYM")
+        endif ()
+        install(DIRECTORY "${_qdt_dsym_install}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif ()
 endif ()
