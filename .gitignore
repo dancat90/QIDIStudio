@@ -1,7 +1,6 @@
 Build
 Build.bat
 /build/
-/build2/
 /build2022/
 deps/build
 MYMETA.json
@@ -34,4 +33,26 @@ test.js
 .clangd
 /src/slic3r/QIDI/
 /deps/pgLibConnect
+/docs/
+.cursor/
+.claude/
+.understand-anything/
+.codegraph/
 .workbuddy
+.worktrees/
+**/dist/
+# Legacy device_page bundle copies (runtime lives in resources/web/device_page/dist/)
+resources/web/device_page/assets/
+resources/web/device_page/index.html
+# Copied by the device_page_html_build target from DeviceWeb/DeviceWebHtml/web/
+resources/web/device_page_html/
+.claude
+.feishu
+
+
+# compare-pages.mjs screenshot / report output
+src/slic3r/GUI/DeviceWeb/DeviceWebHtml/tools/out/
+
+
+# device_page 前端依赖与构建产物（不入库，需要时本地 npm/pnpm install 恢复）
+node_modules/

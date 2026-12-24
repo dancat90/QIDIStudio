@@ -40,10 +40,10 @@ TEST_CASE("FilamentSpool: from_json missing colors/color_type falls back to sing
 {
     nlohmann::json j;
     j["spool_id"]   = "S1";
-    j["color_code"] = "#00AE42";
+    j["color_code"] = "#4479fb";
     // no colors / color_type fields (legacy schema)
     auto s = FilamentSpool::from_json(j);
-    REQUIRE(s.color_code == "#00AE42");
+    REQUIRE(s.color_code == "#4479fb");
     REQUIRE(s.colors.empty());
     REQUIRE(s.color_type == 2); // 2 == single colour (DevFilaColorType::CTYPE_SINGLE)
 }
@@ -82,7 +82,7 @@ TEST_CASE("FilamentSpool: to_json single-color spool emits empty colors[] and co
 {
     FilamentSpool s;
     s.spool_id   = "S4";
-    s.color_code = "#00AE42";
+    s.color_code = "#4479fb";
     // colors empty, color_type defaults to 2
     auto j = s.to_json();
     REQUIRE(j.contains("colors"));
@@ -105,7 +105,7 @@ namespace {
         FilamentSpool s;
         s.spool_id     = sid;
         s.tag_uid      = tag;
-        s.setting_id   = "GFB99";
+        s.filament_id  = "GFB99";
         s.color_code   = "#4479FB";
         s.color_name   = "QIDI Blue";
         s.material_type= "PLA";
@@ -141,7 +141,7 @@ TEST_CASE("Store::update_spool_if_changed: sync weight update keeps display fiel
     CHECK(after->remain_percent == 80);
     CHECK(after->colors.empty());
     CHECK(after->color_type == 2);
-    CHECK(after->color_code == "#00AE42");
+    CHECK(after->color_code == "#4479fb");
 }
 
 TEST_CASE("Store::update_spool_if_changed: colors/color_type alone do not trigger sync write",
@@ -208,7 +208,7 @@ TEST_CASE("FilamentSpool: loading legacy spools.json (no colors field) is non-de
     // 没有 colors / color_type
 
     auto s = FilamentSpool::from_json(legacy);
-    REQUIRE(s.color_code == "#00AE42");
+    REQUIRE(s.color_code == "#4479fb");
     REQUIRE(s.colors.empty());
     REQUIRE(s.color_type == 2);
 
@@ -224,7 +224,7 @@ TEST_CASE("FilamentSpool: forward-compat unknown future fields are ignored",
 {
     nlohmann::json future;
     future["spool_id"]   = "S1";
-    future["color_code"] = "#00AE42";
+    future["color_code"] = "#4479fb";
     future["colors"]     = nlohmann::json::array({"#0066FF", "#00AA88"});
     future["color_type"] = 0;
     future["color_decoration"] = "metallic-flake"; // 未来字段

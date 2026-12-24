@@ -181,6 +181,9 @@ function build_slicer() {
             rm -rf ./QIDIStudio.app
             # fully copy newly built app
             cp -pR "../src$BUILD_DIR_CONFIG_SUBDIR/QIDIStudio.app" ./QIDIStudio.app
+            # copy standalone dSYM symbol bundle if present (Release only)
+            rm -rf ./QIDIStudio.app.dSYM
+            cp -pR "../src$BUILD_DIR_CONFIG_SUBDIR/QIDIStudio.app.dSYM" ./QIDIStudio.app.dSYM 2>/dev/null || true
             # fix resources
             resources_path=$(readlink ./QIDIStudio.app/Contents/Resources)
             rm ./QIDIStudio.app/Contents/Resources
@@ -214,8 +217,26 @@ function build_universal() {
         "$PROJECT_DIR/build/x86_64/QIDIStudio/QIDIStudio.app/$BINARY_PATH" \
         "$PROJECT_DIR/build/arm64/QIDIStudio/QIDIStudio.app/$BINARY_PATH" \
         -output "$UNIVERSAL_APP/$BINARY_PATH"
-        
+
     echo "Universal binary created at $UNIVERSAL_APP"
+
+    # Create universal dSYM by merging the per-arch DWARF (Release only)
+    UNIVERSAL_DSYM="$PROJECT_BUILD_DIR/QIDIStudio/QIDIStudio.app.dSYM"
+    ARM64_DSYM="$PROJECT_DIR/build/arm64/QIDIStudio/QIDIStudio.app.dSYM"
+    X86_64_DSYM="$PROJECT_DIR/build/x86_64/QIDIStudio/QIDIStudio.app.dSYM"
+    DWARF_PATH="Contents/Resources/DWARF/QIDIStudio"
+    if [ -d "$ARM64_DSYM" ] && [ -d "$X86_64_DSYM" ]; then
+        echo "Creating universal dSYM..."
+        rm -rf "$UNIVERSAL_DSYM"
+        cp -R "$ARM64_DSYM" "$UNIVERSAL_DSYM"
+        lipo -create \
+            "$X86_64_DSYM/$DWARF_PATH" \
+            "$ARM64_DSYM/$DWARF_PATH" \
+            -output "$UNIVERSAL_DSYM/$DWARF_PATH"
+        echo "Universal dSYM created at $UNIVERSAL_DSYM"
+    else
+        echo "Per-arch dSYM not found, skipping universal dSYM"
+    fi
 }
 
 case "${BUILD_TARGET}" in
