@@ -6,19 +6,22 @@
 #include <string>
 #include <boost/algorithm/string.hpp>
 
+#include <wx/colour.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 #include <wx/button.h>
-//cj_3
 #include <wx/statbox.h>
 #include <wx/wupdlock.h>
+
+#include "Widgets/StateColor.hpp"
+
+//cj_3
 #include <wx/event.h>
 #include <boost/any.hpp>
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/PrintConfig.hpp"
-#include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 
 #include "GUI.hpp"
@@ -36,9 +39,12 @@
 #include "BitmapCache.hpp"
 #include "BonjourDialog.hpp"
 #include "MsgDialog.hpp"
-#include "QDSPrinterWebView.hpp"
 
+//y
+#include "QDSPrinterWebView.hpp"
 namespace fs_path = std::filesystem;
+
+
 namespace Slic3r {
 namespace GUI {
 
@@ -56,6 +62,7 @@ PhysicalPrinterDialog::PhysicalPrinterDialog(wxWindow* parent, wxString printer_
     SetFont(wxGetApp().normal_font());
     SetBackgroundColour(*wxWHITE);
 
+    // input the preset name
     Tab *tab = wxGetApp().get_tab(Preset::TYPE_PRINTER);
     m_presets = tab->get_presets();
     const Preset &sel_preset  = m_presets->get_edited_preset();
@@ -275,7 +282,7 @@ void PhysicalPrinterDialog::on_physical_preset_combobox(wxCommandEvent& e)
     if (!new_mqtt) {
         apply_expert_mode_value(true);
     } else if (!old_mqtt && new_mqtt) {
-        //cj_4 non-MQTT ¡ú MQTT: default expert mode unchecked
+        //cj_4 non-MQTT â†’ MQTT: default expert mode unchecked
         apply_expert_mode_value(false);
     }
     sync_expert_mode_widgets();
@@ -354,6 +361,7 @@ void PhysicalPrinterDialog::build_printhost_settings(ConfigOptionsGroup* m_optgr
 
     // Set a wider width for a better alignment
     Option option = m_optgroup->get_option("print_host");
+    option.opt.gui_flags = "ipv4"; //dk14
     //y49
     option.opt.width = Field::def_width_wider() * 2;
     Line host_line = m_optgroup->create_single_option_line(option);
@@ -649,8 +657,6 @@ void PhysicalPrinterDialog::OnOK(wxMouseEvent& event)
         printers.save_printer(m_printer);
 
     this->EndModal(wxID_YES);
-    // y13
-    // wxGetApp().SetPresentChange(true);
 }
 
 std::string PhysicalPrinterDialog::get_name()

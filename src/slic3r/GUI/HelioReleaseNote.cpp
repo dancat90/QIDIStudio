@@ -10,6 +10,7 @@
 #include "GUI_Preview.hpp"
 #include "MainFrame.hpp"
 #include "format.hpp"
+#include "libslic3r/Log.hpp"
 
 // Forward declaration - function is defined in Plater.cpp
 namespace Slic3r {
@@ -74,6 +75,7 @@ namespace {
      m_original_tooltip_delay = 500; // Default tooltip delay
      wxToolTip::SetDelay(200);
 
+     // Set Helio icon (not QIDIStudio icon)
      wxBitmap bmp = create_scaled_bitmap("helio_icon", this, 32);
      wxIcon icon;
      icon.CopyFromBitmap(bmp);
@@ -89,13 +91,14 @@ namespace {
      create_pat_page();
 
      // Button colors for cancel button
+     //y86
      StateColor btn_bg_green = StateColor(
-         std::pair<wxColour, int>(wxColour(61, 203, 115), StateColor::Hovered),
-         std::pair<wxColour, int>(wxColour(0, 174, 66), StateColor::Normal));
+         std::pair<wxColour, int>(wxColour(116, 168, 255), StateColor::Hovered),
+         std::pair<wxColour, int>(wxColour(68, 121, 251), StateColor::Normal));
 
      m_button_cancel = new Button(this, _L("Got it"));
      m_button_cancel->SetBackgroundColor(btn_bg_green);
-     m_button_cancel->SetBorderColor(wxColour(0, 174, 66));
+     m_button_cancel->SetBorderColor(wxColour(68, 121, 251));
      // White text for all states
      StateColor white_text(std::pair<wxColour, int>(wxColour(255, 255, 254), StateColor::Disabled),
                            std::pair<wxColour, int>(wxColour(255, 255, 254), StateColor::Hovered),
@@ -214,15 +217,9 @@ void HelioStatementDialog::report_consent_install()
     consent["consentBody"] = consentBody.dump();
     std::string post_body_str = consent.dump();
 
-    NetworkAgent* agent = GUI::wxGetApp().getAgent();
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "  client_id:" << wxGetApp().app_config->get("slicer_uuid") << "\nreport_consent:" << post_body_str;
+    BOOST_LOG_TRIVIAL(info) << "client_id:" << wxGetApp().app_config->get("slicer_uuid") << "\nreport_consent:" << post_body_str;
 
-    if (agent && agent->is_user_login()) {
-        agent->report_consent(post_body_str);
-    }
-    else {
-        wxGetApp().report_consent(post_body_str);
-    }
+    wxGetApp().report_consent(post_body_str);
 }
 
 void HelioStatementDialog::open_url(std::string type)
@@ -386,8 +383,12 @@ void HelioStatementDialog::create_legal_page()
         helio_privacy_url = "https://www.helioadditive.com/en-us/policies/privacy";
         helio_tou_url = "https://www.helioadditive.com/en-us/policies/terms";
     }
-
-    const wxString STYLE_LINK = "color:#00AE42; text-decoration:underline;";
+    
+    // Build HTML content with embedded links
+    // Note: URLs are hardcoded and validated (not user input), so they are safe from XSS.
+    // Translated strings from _L() are trusted content (legal terms are carefully controlled).
+    // wxHtmlWindow provides basic HTML sanitization for rendered content.
+    const wxString STYLE_LINK = "color:#4479fb; text-decoration:underline;";
     const wxString STYLE_END = "\">";
 
     const wxString TAG_A_START = "<a href=\"";
@@ -541,17 +542,18 @@ void HelioStatementDialog::create_legal_page()
     });
     
     // Confirm button (disabled until checkbox is checked)
+    //y86
     StateColor btn_bg_green = StateColor(
-        std::pair<wxColour, int>(wxColour(61, 203, 115), StateColor::Hovered),
-        std::pair<wxColour, int>(wxColour(0, 174, 66), StateColor::Normal));
+        std::pair<wxColour, int>(wxColour(116, 168, 255), StateColor::Hovered),
+        std::pair<wxColour, int>(wxColour(68, 121, 251), StateColor::Normal));
     StateColor btn_bg_disabled = StateColor(
         std::pair<wxColour, int>(wxColour(100, 100, 100), StateColor::Disabled),
-        std::pair<wxColour, int>(wxColour(61, 203, 115), StateColor::Hovered),
-        std::pair<wxColour, int>(wxColour(0, 174, 66), StateColor::Normal));
+        std::pair<wxColour, int>(wxColour(116, 168, 255), StateColor::Hovered),
+        std::pair<wxColour, int>(wxColour(68, 121, 251), StateColor::Normal));
 
     m_button_confirm = new Button(page_legal_panel, _L("Agree and Proceed"));
     m_button_confirm->SetBackgroundColor(btn_bg_disabled);
-    m_button_confirm->SetBorderColor(wxColour(0, 174, 66));
+    m_button_confirm->SetBorderColor(wxColour(68, 121, 251));
     // White text for all states including Disabled
     StateColor white_text(std::pair<wxColour, int>(wxColour(255, 255, 254), StateColor::Disabled),
                           std::pair<wxColour, int>(wxColour(255, 255, 254), StateColor::Hovered),
@@ -610,13 +612,14 @@ void HelioStatementDialog::create_pat_page()
     success_description->SetToolTip(_L("Applies only when first activated"));
     
     // "Run Your First Optimization" button - use green primary style for visibility
+    //y86
     StateColor btn_bg_green = StateColor(
-        std::pair<wxColour, int>(wxColour(61, 203, 115), StateColor::Hovered),
-        std::pair<wxColour, int>(wxColour(0, 174, 66), StateColor::Normal));
+        std::pair<wxColour, int>(wxColour(116, 168, 255), StateColor::Hovered),
+        std::pair<wxColour, int>(wxColour(68, 121, 251), StateColor::Normal));
     
     Button* run_optimization_button = new Button(page_pat_panel, _L("Run Your First Optimization"));
     run_optimization_button->SetBackgroundColor(btn_bg_green);
-    run_optimization_button->SetBorderColor(wxColour(0, 174, 66));
+    run_optimization_button->SetBorderColor(wxColour(68, 121, 251));
     // Bright white text for maximum contrast on green background
     StateColor run_btn_text(std::pair<wxColour, int>(wxColour(255, 255, 254), StateColor::Disabled),
                             std::pair<wxColour, int>(wxColour(255, 255, 254), StateColor::Hovered),
@@ -1692,12 +1695,15 @@ void HelioInputDialog::update_mode_card_styling(int selected_action)
     bool has_heated_chamber = false;
     if (!printer_name.empty()) {
         std::string target_lower = boost::to_lower_copy(printer_name);
-        for (const auto& p : HelioQuery::global_supported_printers) {
-            if (p.native_name.empty()) continue;
-            std::string native_lower = boost::to_lower_copy(p.native_name);
-            if (target_lower == native_lower || target_lower.find(native_lower) != std::string::npos) {
-                has_heated_chamber = p.heated_chamber;
-                break;
+        const auto supported_printers = HelioQuery::supported_data_view().printers;
+        if (supported_printers) {
+            for (const auto& p : *supported_printers) {
+                if (p.native_name.empty()) continue;
+                std::string native_lower = boost::to_lower_copy(p.native_name);
+                if (target_lower == native_lower || target_lower.find(native_lower) != std::string::npos) {
+                    has_heated_chamber = p.heated_chamber;
+                    break;
+                }
             }
         }
     }
@@ -2241,7 +2247,7 @@ void HelioInputDialog::update_action(int action)
         m_button_confirm->Enable();
         helio_wiki_link->setLinkUrl(wxGetApp().app_config->get("language") == "zh_CN" ? "https://wiki.helioadditive.com/zh/home" : "https://wiki.helioadditive.com/en/home");
 
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "  last simulation trace id:" << Slic3r::HelioQuery::last_simulation_trace_id;
+        BOOST_LOG_TRIVIAL(info) << "last simulation trace id:" << Slic3r::HelioQuery::last_simulation_trace_id;
 
         if (Slic3r::HelioQuery::last_simulation_trace_id.empty()) {
             last_tid_panel->Hide();
@@ -2423,9 +2429,11 @@ void HelioInputDialog::update_action(int action)
                 Fit();
             }
         }
-        catch (...){}
+        catch (...){
+            BOOST_LOG_TRIVIAL(warning) << current_exception_message();
+        }
 
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "  last optimization trace id:" << Slic3r::HelioQuery::last_optimization_trace_id;
+        BOOST_LOG_TRIVIAL(info) << "last optimization trace id:" << Slic3r::HelioQuery::last_optimization_trace_id;
 
         if (Slic3r::HelioQuery::last_optimization_trace_id.empty()) {
             last_tid_panel->Hide();
@@ -2781,7 +2789,7 @@ void HelioInputDialog::populate_print_priority_dropdown(ComboBox* combobox)
     // Clear global tooltip to allow per-item tooltips to display
     combobox->UnsetToolTip();
     } catch (const std::exception& e) {
-        BOOST_LOG_TRIVIAL(error) << "populate_print_priority_dropdown error: " << e.what();
+        BOOST_LOG_TRIVIAL(error) << "error: " << e.what();
         return;
     }
 }
@@ -2789,7 +2797,7 @@ void HelioInputDialog::populate_print_priority_dropdown(ComboBox* combobox)
 void HelioInputDialog::fetch_print_priority_options()
 {
     if (m_material_id.empty()) {
-        BOOST_LOG_TRIVIAL(warning) << "fetch_print_priority_options: material_id is empty, using fallback options";
+        BOOST_LOG_TRIVIAL(warning) << "material_id is empty, using fallback options";
         return;
     }
 
@@ -2809,7 +2817,7 @@ void HelioInputDialog::fetch_print_priority_options()
     std::string helio_api_key = HelioQuery::get_helio_pat();
 
     if (helio_api_key.empty()) {
-        BOOST_LOG_TRIVIAL(warning) << "fetch_print_priority_options: No API key, using fallback options";
+        BOOST_LOG_TRIVIAL(warning) << "No API key, using fallback options";
         m_print_priority_loading = false;
         update_print_priority_dropdown();
         return;
@@ -3040,6 +3048,7 @@ void HelioInputDialog::on_dpi_changed(const wxRect &suggested_rect)
 HelioPatNotEnoughDialog::HelioPatNotEnoughDialog(wxWindow* parent /*= nullptr*/)
     : DPIDialog(static_cast<wxWindow *>(wxGetApp().mainframe), wxID_ANY, wxString("Helio Additive"), wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX)
 {
+    // Set Helio icon (not QIDIStudio icon)
     wxBitmap bmp = create_scaled_bitmap("helio_icon", this, 32);
     wxIcon icon;
     icon.CopyFromBitmap(bmp);
@@ -3059,7 +3068,8 @@ HelioPatNotEnoughDialog::HelioPatNotEnoughDialog(wxWindow* parent /*= nullptr*/)
     text->Wrap(FromDIP(450));
 
     auto helio_wiki_link = new LinkLabel(this, _L("Click for more details"), wxGetApp().app_config->get("language") =="zh_CN"? "https://wiki.helioadditive.com/zh/home" : "https://wiki.helioadditive.com/en/home");
-    helio_wiki_link->SeLinkLabelFColour(wxColour(0, 174, 66));
+    //y86
+    helio_wiki_link->SeLinkLabelFColour(wxColour(68, 121, 251));
 #ifdef __WXMSW__
     helio_wiki_link->SeLinkLabelBColour(GetBackgroundColour());
 #else
@@ -3134,6 +3144,7 @@ HelioRatingDialog::HelioRatingDialog(wxWindow *parent, int original, int optimiz
 
     shared_ptr = std::make_shared<int>(0);
 
+    // Set Helio icon (not QIDIStudio icon)
     wxBitmap bmp = create_scaled_bitmap("helio_icon", this, 32);
     wxIcon icon;
     icon.CopyFromBitmap(bmp);
@@ -3324,12 +3335,13 @@ HelioRatingDialog::HelioRatingDialog(wxWindow *parent, int original, int optimiz
     });
 
     // Print Plate button - primary action with green styling
+    //y86
     StateColor btn_bg_green = StateColor(
-        std::pair<wxColour, int>(wxColour(61, 203, 115), StateColor::Hovered),
-        std::pair<wxColour, int>(wxColour(0, 174, 66), StateColor::Normal));
+        std::pair<wxColour, int>(wxColour(116, 168, 255), StateColor::Hovered),
+        std::pair<wxColour, int>(wxColour(68, 121, 251), StateColor::Normal));
     auto m_button_print_plate = new Button(this, _L("Print Plate"));
     m_button_print_plate->SetBackgroundColor(btn_bg_green);
-    m_button_print_plate->SetBorderColor(wxColour(0, 174, 66));
+    m_button_print_plate->SetBorderColor(wxColour(68, 121, 251));
     StateColor white_text(std::pair<wxColour, int>(wxColour(255, 255, 254), StateColor::Disabled),
                           std::pair<wxColour, int>(wxColour(255, 255, 254), StateColor::Hovered),
                           std::pair<wxColour, int>(wxColour(255, 255, 254), StateColor::Pressed),
@@ -3485,6 +3497,7 @@ HelioSimulationResultsDialog::HelioSimulationResultsDialog(wxWindow *parent,
     // Get theme colors for current mode
     auto theme = get_theme();
 
+    // Set Helio icon (not QIDIStudio icon)
     wxBitmap bmp = create_scaled_bitmap("helio_icon", this, 32);
     wxIcon icon;
     icon.CopyFromBitmap(bmp);
@@ -3785,9 +3798,20 @@ HelioSimulationResultsDialog::HelioSimulationResultsDialog(wxWindow *parent,
     m_button_enhance->Bind(wxEVT_LEFT_DOWN, &HelioSimulationResultsDialog::on_enhance_speed_quality, this);
     m_button_enhance->Bind(wxEVT_ENTER_WINDOW, [this](auto& e) { SetCursor(wxCURSOR_HAND); });
     m_button_enhance->Bind(wxEVT_LEAVE_WINDOW, [this](auto& e) { SetCursor(wxCURSOR_ARROW); });
+    wxStaticBitmap* save_icon = new wxStaticBitmap(this, wxID_ANY, create_scaled_bitmap("save", this, 24), wxDefaultPosition,
+        wxSize(FromDIP(24), FromDIP(24)));
+    save_icon->SetToolTip(_L("Save the simulated sliced 3MF locally"));
+    save_icon->Bind(wxEVT_ENTER_WINDOW, [this](auto& e) { SetCursor(wxCURSOR_HAND); });
+    save_icon->Bind(wxEVT_LEAVE_WINDOW, [this](auto& e) { SetCursor(wxCURSOR_ARROW); });
+    save_icon->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
+        wxPostEvent(wxGetApp().plater(), SimpleEvent(EVT_GLTOOLBAR_EXPORT_SLICED_FILE));
+    });
+
 
     // Right-align the enhance button
     sizer_actions->Add(0, 0, 1, wxEXPAND, 0);
+    sizer_actions->Add(save_icon, 0, wxALIGN_CENTER, 0);
+    sizer_actions->Add(0, 0, 0, wxRIGHT, FromDIP(14));
     sizer_actions->Add(m_button_enhance, 0, wxALIGN_CENTER, 0);
 
     // Layout

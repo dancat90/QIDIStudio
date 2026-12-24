@@ -24,11 +24,15 @@ public:
 public:
     int  open(QIDI_StreamInfo const &info);
 
+    int  reopen(QIDI_StreamInfo const &info);
+
     int  decode(QIDI_Sample const &sample);
 
     int  flush();
 
     void close();
+
+    bool got_frame() const { return got_frame_; }
 
     bool toWxImage(wxImage &image, wxSize const &size);
 

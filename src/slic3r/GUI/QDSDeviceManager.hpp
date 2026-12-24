@@ -40,6 +40,8 @@ struct QDSPlateInfo {
     std::string filament_weight;
     std::string print_time;
     std::vector<std::string> used_extruders {};
+    //lp02
+    std::string print_time_seconds;
     std::string thumb_url;
     std::string nozzle_diameter;
     ThumbnailData thumbnailData;
@@ -92,6 +94,21 @@ struct QDSDeviceErrorData {
     int error_type;
     int error_weight;
     std::string prossess_message;
+};
+
+//y86
+enum class MakerJobState {
+    DOWNLOADINGMODEL,
+    LOADINGCONFIG,
+    BEGINSLICING,
+    GENERATINGGCODE,
+    EXPORTING3MF,
+    UPLOADING,
+    UPLOADSUCCESS,
+    UPLOADURLSUCCESS,
+    DOWNLOADINGFILE,
+    CLOUDERROR,
+    UNKNOWN,
 };
 
 //cj_5
@@ -159,29 +176,40 @@ class QDSDevice{
 public:
     struct Filament {
         bool hasMaterial{ false };
-        int filament_idex;
+        int filament_idex{ 0 };
         std::string name;
         std::string vendor;
         std::string colorHexCode;
         std::string filament_id;
-        int minTemp;
-        int maxTemp;
-        int boxMinTemp;
-        int boxMaxTemp;
+        int minTemp{ 0 };
+        int maxTemp{ 0 };
+        int boxMinTemp{ 0 };
+        int boxMaxTemp{ 0 };
+        int remainPercent{ -1 };
         std::string type;
+        //lp02
+        int read_rfid_state{ 0 };
     };
 public:
     QDSDevice(const std::string dev_id, const std::string& dev_name, const std::string& dev_ip, const std::string& dev_url, const std::string& dev_type, const std::string& model_id, const std::string& firmware_version = "");
     ~QDSDevice();
 
-    //y84 ÖØĞÂ¶ÁÈ¡Ä£ĞÍ json ÅäÖÃ£¨½öºÏ²¢ <= Éè±¸°æ±¾ºÅµÄ²ÎÊı£©£¬¹©°æ±¾ºÅ¾ÍĞ÷ºóµ÷ÓÃ
+    //y84 é‡æ–°è¯»å–æ¨¡å‹ json é…ç½®ï¼ˆä»…åˆå¹¶ <= è®¾å¤‡ç‰ˆæœ¬å·çš„å‚æ•°ï¼‰ï¼Œä¾›ç‰ˆæœ¬å·å°±ç»ªåè°ƒç”¨
     void update_config_from_file(std::string model_id);
 
 	// cj_1 
 	void updateByJsonData(const json& status);
     bool is_online();
-    //y85
-    bool is_p2p_download_device() const { return is_net_device && !is_local_transitioned; }
+    //dk14
+    bool is_p2p_download_device() const { return is_net_device && !is_local_transitioned.load(); }
+    std::string get_websocket_url() const {
+        std::lock_guard<std::mutex> lock(m_url_mutex);
+        return m_url;
+    }
+    void set_websocket_url(const std::string& url) {
+        std::lock_guard<std::mutex> lock(m_url_mutex);
+        m_url = url;
+    }
     void updateFilamentConfig();    //When "m_frp_url" is updated, update the config file.
 
     void updateBoxDataByJson(const json status);
@@ -210,20 +238,22 @@ public:
     std::string timelapse_list_signature() { std::lock_guard<std::mutex> lk(m_timelapse_mtx); return m_last_timelapse_sig; }
 //y84
 private:
-	// Í³Ò»×Ö¶ÎÌáÈ¡£ºpath Îª 1~N ¼¶ key Â·¾¶£¨Èç {"a"} / {"a","b"}£©
+//dk14
+	mutable std::mutex m_url_mutex;
+	std::string m_url;
+	// ç»Ÿä¸€å­—æ®µæå–ï¼špath ä¸º 1~N çº§ key è·¯å¾„ï¼ˆå¦‚ {"a"} / {"a","b"}ï¼‰
 	template<typename T>
 	bool extract(T& target, const json& j, std::initializer_list<std::string> path);
 	bool extract_int_str(std::string& target, const json& j, std::initializer_list<std::string> path);
 public:
 
-    // ´òÓ¡»úÊı¾İ
+    // æ‰“å°æœºæ•°æ®
     std::string     m_name;
     std::string     m_id;
     std::string     m_ip;
-    std::string     m_url;
     std::string     m_type;
     std::string     m_model_id; //y84
-	std::string     m_frp_url;    // ÓÃÓÚÉãÏñÍ·²é¿´  
+	std::string     m_frp_url;    // ç”¨äºæ‘„åƒå¤´æŸ¥çœ‹  
 //y84
     std::string     m_serial_number;
     std::string     m_mac_address;
@@ -238,38 +268,42 @@ public:
 	std::string                  m_target_extruder{ "0" };
 	std::string                  m_target_bed{ "0" };
     bool                         m_case_light{ false };
-    bool                         m_extruder_filament{ false };   // 
-    //ÒÆ¶¯¿ØÖÆÊı¾İ
-    std::string                  m_home_axes;    // ÏÖÔÚÖ»ÓĞÁ½¸öÖµ£ºÒ»¸ö"xyz"´ú±íÒÑ¾­»Ø¹éÔ­Î»£¬¿ÉÒÆ¶¯ Ò»¸öÎª¿Õ´ú±íÒÑ¾­²»ÔÚÔ­Î»£¬²»¿ÉÒÆ¶¯
+    bool                         m_extruder_filament{ false };
+    //ç§»åŠ¨æ§åˆ¶æ•°æ®
+    std::string                  m_home_axes;    // ç°åœ¨åªæœ‰ä¸¤ä¸ªå€¼ï¼šä¸€ä¸ª"xyz"ä»£è¡¨å·²ç»å›å½’åŸä½ï¼Œå¯ç§»åŠ¨ ä¸€ä¸ªä¸ºç©ºä»£è¡¨å·²ç»ä¸åœ¨åŸä½ï¼Œä¸å¯ç§»åŠ¨
 
     //cj_3
-    //¿Õµ÷²ÎÊı£ºm_enable_polar_cooler Îª»úĞÍ/ÅäÖÃÊÇ·ñÖ§³Ö£¨Èç printing.polar_cooler£©£»m_polar_cooler ÎªÔËĞĞÊ±ÕæÊµÊä³ö×´Ì¬£¨polar_cooler pin£©
+    //ç©ºè°ƒå‚æ•°ï¼šm_enable_polar_cooler ä¸ºæœºå‹/é…ç½®æ˜¯å¦æ”¯æŒï¼ˆå¦‚ printing.polar_coolerï¼‰ï¼›m_polar_cooler ä¸ºè¿è¡Œæ—¶çœŸå®è¾“å‡ºçŠ¶æ€ï¼ˆpolar_cooler pinï¼‰
 	std::atomic<bool>  m_enable_polar_cooler{ false };
 	std::atomic<bool>  m_polar_cooler{ false };
-	//cj_4
-	// Set true when m_polar_cooler changes from device JSON; cleared after status UI sync.
+	//lp02
 	std::atomic<bool>  m_polar_cooler_dirty_for_ui{ false };
 	float m_auxiliary_fan_speed{ 0.0 };
     float m_chamber_fan_speed{ 0.0 };
     float m_cooling_fan_speed{ 0.0 };
+    float m_chamber_circulation_fan_speed { 0.0 };
     /** Snapped display percent (50/100/124/166) from gcode_move.speed_factor; fan row print speed label */
     int m_print_speed_display_percent{ 100 };
 
-    //y78
-    std::vector<float> m_nozzle_diameter { 0.4f }; // Åç×ìÖ±¾¶£¬Ä¬ÈÏÎª0.4mm
+    //y87
+    std::atomic<float> m_nozzle_diameter{ 0.4f };
+    std::atomic<int> m_nozzle_temp_min{ -1 };
+    std::atomic<int> m_nozzle_temp_max{ -1 };
+    std::atomic<int> m_bed_temp_min{ -1 };
+    std::atomic<int> m_bed_temp_max{ -1 };
 
 
-    // ½ø¶ÈÌõµÄÊı¾İ
-	std::string     m_print_total_duration;   // cj_1 ×ÜÊ±¼äĞèÒª£¬ÏÖÔÚÕâ¸ö×Ö¶Î²»ÕıÈ·ËùÒÔ²»Ê¹ÓÃ
-	std::string     m_print_duration;         // cj_1 Ê¹ÓÃÕâ¸ö×Ö¶ÎºÍm_print_progress_float ¼ÆËãÊ±¼ä
+    // è¿›åº¦æ¡çš„æ•°æ®
+	std::string     m_print_total_duration;   // cj_1 æ€»æ—¶é—´éœ€è¦ï¼Œç°åœ¨è¿™ä¸ªå­—æ®µä¸æ­£ç¡®æ‰€ä»¥ä¸ä½¿ç”¨
+	std::string     m_print_duration;         // cj_1 ä½¿ç”¨è¿™ä¸ªå­—æ®µå’Œm_print_progress_float è®¡ç®—æ—¶é—´
 	std::string     m_print_filename;
     std::string     m_print_progress{ "N/A" };
     std::string     m_filament_weight{ "0g" };
     std::string     m_print_total_time{ "0m" };
-    std::string     m_print_png_url{ "" };      // ´òÓ¡Í¼±êµÄurl
-    std::string     m_status{ "offline" };      // µ±Ç°´òÓ¡×´Ì¬
-	std::string     m_print_state;              // µ±Ç°´òÓ¡×´Ì¬
-    std::string     m_print_msg{""};                // µ±Ç°´òÓ¡×´Ì¬ĞÅÏ¢ ÀıÈç£ºÇåÀí´òÓ¡Í·£¬Ğ£×¼
+    std::string     m_print_png_url{ "" };      // æ‰“å°å›¾æ ‡çš„url
+    std::string     m_status{ "offline" };      // å½“å‰æ‰“å°çŠ¶æ€
+	std::string     m_print_state;              // å½“å‰æ‰“å°çŠ¶æ€
+    std::string     m_print_msg{""};                // å½“å‰æ‰“å°çŠ¶æ€ä¿¡æ¯ ä¾‹å¦‚ï¼šæ¸…ç†æ‰“å°å¤´ï¼Œæ ¡å‡†
     //y83
     std::string     m_print_png_plate_index{""};
     std::string     m_print_png_path_for_p2p{""};
@@ -279,30 +313,35 @@ public:
 	// Current plate index from Klipper print_stats/plateindex,
 	// parsed as int from JSON string. Default 1.
 	int m_plate_index{1};
-	double m_print_progress_float{ 0 };         // cj_1 µ±Ç°½ø¶È°Ù·Ö±È 0.16´ú±í 16%
+	double m_print_progress_float{ 0 };         // cj_1 å½“å‰è¿›åº¦ç™¾åˆ†æ¯” 0.16ä»£è¡¨ 16%
 
     // Multicolor box data
     /*
-        0µ½15µÄÎ»ÖÃ´ú±íºĞ×ÓµÄÊı¾İ£¬ºĞ×Ó×î¶àËÄ¸ö£¬Ã¿¸öºĞ×Ó×î¶à ËÄ¸ö²Û
-        Ã¿¸öFilament´ú±íÒ»¸ö²ÛµÄÊı¾İ
-        16´ú±íÍâ¹ÒµÄÊı¾İ
+        0åˆ°15çš„ä½ç½®ä»£è¡¨ç›’å­çš„æ•°æ®ï¼Œç›’å­æœ€å¤šå››ä¸ªï¼Œæ¯ä¸ªç›’å­æœ€å¤š å››ä¸ªæ§½
+        æ¯ä¸ªFilamentä»£è¡¨ä¸€ä¸ªæ§½çš„æ•°æ®
+        16ä»£è¡¨å¤–æŒ‚çš„æ•°æ®
     */
     std::vector<Filament> m_boxData;
 	std::vector<int> m_boxTemperature;
 	std::vector<int> m_boxHumidity;
-    std::vector<int> m_boxState;
+    std::vector<int> m_boxDryState;
     std::vector<long> m_boxEndTime;
+    std::vector<int> m_boxDryTargetTemp;
+    std::vector<int> m_boxOnline;
     std::atomic<bool> box_is_update{ false };
+    //y87
+    std::vector<int> m_box_error_status;
+    std::vector<int> m_box_flow_state;
 
     //y83
     std::string m_box_signature;
     bool m_is_auto_reload{ false };    // 
-    std::string m_cur_slot;            // µ±Ç°Ê¹ÓÃµÄ²Û£¬µÚÒ»¸ö²ÛÎª slot-0  µÚËÄ¸öÎªslot-3
-    int m_box_count{ 0 };              // µ±Ç°ºĞ×ÓµÄÊıÁ¿
-    std::vector<Filament> m_filamentConfig; // ËùÓĞµÄÊı¾İ£¬indexÊÇfilamentµÄ±àºÅ
-    bool m_auto_read_rfid{ false };             // ²åÈëÊ±×Ô¶¯¸üĞÂ
-    bool m_init_detect{ false };                // ¿ª»úÊ±¼ì²â
-    bool m_auto_reload_detect{ false };         // ×Ô¶¯ĞøÁÏ
+    std::string m_cur_slot;            // å½“å‰ä½¿ç”¨çš„æ§½ï¼Œç¬¬ä¸€ä¸ªæ§½ä¸º slot-0  ç¬¬å››ä¸ªä¸ºslot-3
+    int m_box_count{ 0 };              // å½“å‰ç›’å­çš„æ•°é‡
+    std::vector<Filament> m_filamentConfig; // æ‰€æœ‰çš„æ•°æ®ï¼Œindexæ˜¯filamentçš„ç¼–å·
+    bool m_auto_read_rfid{ false };             // æ’å…¥æ—¶è‡ªåŠ¨æ›´æ–°
+    bool m_init_detect{ false };                // å¼€æœºæ—¶æ£€æµ‹
+    bool m_auto_reload_detect{ false };         // è‡ªåŠ¨ç»­æ–™
     // QDS multi-color controller generation marker, e.g. "box_v2".
     // Empty for legacy/non-QDS devices. Used to hide the Unload button on gen-2 boxes.
     std::string m_box_identity = "box_v2";
@@ -319,15 +358,14 @@ public:
 
 	// common data
 	std::atomic<bool>            is_selected{ false };
-	std::atomic<bool>            is_update{ false };
     //cj_3
     std::atomic<bool>            reconnecting{ false };
-    std::atomic<bool>            m_is_update_box_temp{ false };
     std::chrono::steady_clock::time_point last_update = std::chrono::steady_clock::now();
     //cj_3
     std::chrono::steady_clock::time_point last_reconnect = std::chrono::steady_clock::time_point::min();
-
-    std::mutex                    m_file_info_mtx;
+    //lp02
+    //std::mutex                    m_file_info_mtx;
+    mutable std::mutex              m_file_info_mtx;
     std::vector<GCodeFileInfo>    file_info {};
 //y84
     std::atomic<bool> m_fresh_file_info{ false };
@@ -357,8 +395,12 @@ public:
     std::thread       m_cfg_thread;
 //y84
     bool is_net_device{ false };
-    //y85
-    bool is_local_transitioned{ false };
+//dk14
+    std::atomic<bool> is_local_transitioned{ false };
+    //dk13 
+    //SSDP patrol result (read by health-check thread, written by UI thread -> atomic)
+    std::atomic<bool> ssdp_on_lan{ false };
+    std::string ssdp_lan_ip;
 
 //y84
     json        m_pending_save_variables;
@@ -369,10 +411,11 @@ public:
     std::string maker_job_progress = "";
     std::atomic<bool> maker_job_is_update{ false };
 
+    //lp02
+    bool m_needUpdateErrorData{true};
     std::vector<QDSDeviceErrorData> m_errorData;
     //y83
     std::mutex m_errorData_mtx;
-    bool m_needUpdateErrorData{ false };
 
     //y83 p2p
     std::atomic<bool> p2p_enable{ false };
@@ -395,6 +438,9 @@ public:
 };
 
 
+
+//y87
+bool apply_local_printer_config(const std::string& model_id, const std::string& firmware_version, DevConfig* config);
 
 using ParameterUpdateCallback = std::function<void(const std::string& device_id)>;
 using ConnectionEventCallback = std::function<void(const std::string& device_id, std::string new_status)>;
@@ -454,14 +500,12 @@ public:
     std::string getDeviceTempChamber(const std::string& deviceId);
     bool        getDeviceCaseLight(const std::string& deviceId);
 
-    //cj_2
-    //cj_3 Returns false if the device has no connection or the WebSocket send failed.
-    bool sendCommand(const std::string& device_id, const std::string& scriptName,const std::string& script, const std::string& method);
-    //y84
-    bool sendCommand(const std::string& device_id, const json& params, const std::string& method);
-
-    void sendCommand(const std::string& device_id, const std::string& script);
-    void sendActionCommand(const std::string& device_id, const std::string& action_type);
+//dk14
+    bool sendCommand(const std::string& device_id, const json& params, const std::string& method, std::string& command_id);
+    void setCommandAckCallback(std::function<void(const std::string&, const json&)> cb) {
+        std::lock_guard<std::mutex> lock(callback_mutex_);
+        command_ack_callback_ = std::move(cb);
+    }
 
     void setSelected(const std::string& device_id);
     std::shared_ptr<QDSDevice> getSelectedDevice();
@@ -470,7 +514,6 @@ public:
     void setNetDevices(std::vector<NetDevice> devices);
     std::vector<NetDevice> getNetDevices();
 #endif
-    void upBoxInfoToBoxMsg(std::shared_ptr<QDSDevice>& device);
     void getFileInfo(const std::string& device_id);
     void resetBoxUpdateStatus(const std::string& device_id);
 
@@ -486,8 +529,10 @@ public:
     //cj_5
     bool findSSDPDeviceByIP(const std::string& ip, LocalDiscoveredDevice& out) const;
     SSDPDiscovery::Snapshot snapshotSSDPDevices() const;
+    //dk13 
+    void stopDeviceConnection(const std::string& device_id) { stopConnection(device_id); }
 
-    //cj_3 ¹©ºóÌ¨Ïß³ÌÃ¶¾ÙÉè±¸×ö HTTP ×´Ì¬ÂÖÑ¯£¨¿½±´ shared_ptr£¬³ÖËøÊ±¼ä¶Ì£©
+    //cj_3 ä¾›åå°çº¿ç¨‹æšä¸¾è®¾å¤‡åš HTTP çŠ¶æ€è½®è¯¢ï¼ˆæ‹·è´ shared_ptrï¼ŒæŒé”æ—¶é—´çŸ­ï¼‰
     std::vector<std::pair<std::string, std::shared_ptr<QDSDevice>>> snapshotDevices();
 
 //y83 y84
@@ -511,12 +556,19 @@ public:
     //y84
     void getDeviceInfo(const std::string& device_id);
 
+    std::unordered_map<std::string, std::shared_ptr<QDSDevice>> getDevices() {
+        std::lock_guard<std::mutex> lock(manager_mutex_);
+        return devices_;
+    }
+
 
 private:
     std::mutex manager_mutex_;
     std::mutex callback_mutex_;
+//dk14
+    std::function<void(const std::string&, const json&)> command_ack_callback_;
     std::unordered_map<std::string, std::shared_ptr<QDSDevice>> devices_;
-    // WebSocket Á¬½Ó¹ÜÀíÒÑ³éÀëµ½ QIDIDeviceWebSocket£¨³ÉÔ± m_ws£©
+    // WebSocket è¿æ¥ç®¡ç†å·²æŠ½ç¦»åˆ° QIDIDeviceWebSocketï¼ˆæˆå‘˜ m_wsï¼‰
     std::unique_ptr<QIDIDeviceWebSocket> m_ws;
 
 #if QDT_RELEASE_TO_PUBLIC
@@ -553,7 +605,7 @@ private:
     void performHealthCheck();
 
     void updateDeviceData(std::shared_ptr<QDSDevice>& device, const json& result, 
-                          std::string& new_status, bool& is_update);
+                          std::string& new_status);
     void processConnectionStatus(const std::string& device_id, const std::string& status);
     void safeCallbackInvoke();
     bool updateDeviceFileInfo(std::shared_ptr<QDSDevice>& device, const json& result, bool support_p2p = false,
@@ -568,7 +620,7 @@ private:
         std::shared_ptr<QDSDevice>& device,
         const std::vector<std::string>& jpg_reqs);
     
-    // Ïß³Ì°²È«µØ»ñÈ¡»Øµ÷º¯Êı
+    // çº¿ç¨‹å®‰å…¨åœ°è·å–å›è°ƒå‡½æ•°
     ConnectionEventCallback getConnectionEventCallback() {
         std::lock_guard<std::mutex> lock(callback_mutex_);
         return connection_event_callback_;

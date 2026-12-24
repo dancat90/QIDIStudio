@@ -4,7 +4,6 @@
 #include <thread>
 #include <exception>
 #include <boost/optional.hpp>
-#include <boost/log/trivial.hpp>
 #include <boost/filesystem.hpp>
 
 #include <wx/string.h>
@@ -20,13 +19,14 @@
 #include "Repetier.hpp"
 #include "MKS.hpp"
 #include "../GUI/PrintHostDialogs.hpp"
+#include "libslic3r/Log.hpp"
 
 namespace fs = boost::filesystem;
-namespace pt = boost::property_tree;
 using boost::optional;
 using Slic3r::GUI::PrintHostQueueDialog;
 
 namespace Slic3r {
+
 
 PrintHost::~PrintHost() {}
 
@@ -46,7 +46,7 @@ PrintHost* PrintHost::get_print_host(DynamicPrintConfig *config)
         const auto host_type = opt != nullptr ? opt->value : htOctoPrint;
 
         switch (host_type) {
-            case htOctoPrint: return new OctoPrint(config, false);
+            case htOctoPrint: return new OctoPrint(config);
             case htDuet:      return new Duet(config);
             case htFlashAir:  return new FlashAir(config);
             case htAstroBox:  return new AstroBox(config);
@@ -59,7 +59,10 @@ PrintHost* PrintHost::get_print_host(DynamicPrintConfig *config)
         return new SL1Host(config);
     }
 }
+
+//y
 PrintHost *PrintHost::get_print_host_url(std::string url, std::string local_ip) { return new OctoPrint(url, local_ip); }
+
 wxString PrintHost::format_error(const std::string &body, const std::string &error, unsigned status) const
 {
     if (status != 0) {
@@ -86,12 +89,22 @@ struct PrintHostJobQueue::priv
     std::thread bg_thread;
     bool bg_exit = false;
 
-    PrintHostQueueDialog *queue_dialog;
+    PrintHostJobQueue::QueueDialogGetter get_queue_dialog;
+    // Created by enqueue() before the upload thread is started. The worker only posts here.
+    PrintHostQueueDialog *dialog = nullptr;
 
     priv(PrintHostJobQueue *q) : q(q) {}
 
+    PrintHostQueueDialog *ensure_dialog()
+    {
+        if (!dialog && get_queue_dialog)
+            dialog = get_queue_dialog();
+        return dialog;
+    }
+
     void emit_progress(int progress);
-    void emit_error(wxString error);
+    //dk14
+    void emit_error(wxString error, bool silent = false);
     void emit_cancel(size_t id);
     void start_bg_thread();
     void stop_bg_thread();
@@ -102,14 +115,14 @@ struct PrintHostJobQueue::priv
     void perform_job(PrintHostJob the_job);
     bool cancel_fn();
     void emit_waittime(int waittime, size_t id);
-    std::vector<PrintHostJob> vec_jobs;
-    std::vector<size_t>       vec_jobs_id;
+    //dk14
+    void emit_pending_waittimes();
 };
 
-PrintHostJobQueue::PrintHostJobQueue(PrintHostQueueDialog *queue_dialog)
+PrintHostJobQueue::PrintHostJobQueue(QueueDialogGetter get_queue_dialog)
     : p(new priv(this))
 {
-    p->queue_dialog = queue_dialog;
+    p->get_queue_dialog = std::move(get_queue_dialog);
 }
 
 PrintHostJobQueue::~PrintHostJobQueue()
@@ -119,20 +132,28 @@ PrintHostJobQueue::~PrintHostJobQueue()
 
 void PrintHostJobQueue::priv::emit_progress(int progress)
 {
-    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_PROGRESS, queue_dialog->GetId(), job_id, progress);
-    wxQueueEvent(queue_dialog, evt);
+    if (!dialog)
+        return;
+    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_PROGRESS, dialog->GetId(), job_id, progress);
+    wxQueueEvent(dialog, evt);
 }
 
-void PrintHostJobQueue::priv::emit_error(wxString error)
+//dk14
+void PrintHostJobQueue::priv::emit_error(wxString error, bool silent)
 {
-    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_ERROR, queue_dialog->GetId(), job_id, std::move(error));
-    wxQueueEvent(queue_dialog, evt);
+    if (!dialog)
+        return;
+    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_ERROR, dialog->GetId(), job_id, std::move(error));
+    evt->silent = silent;
+    wxQueueEvent(dialog, evt);
 }
 
 void PrintHostJobQueue::priv::emit_cancel(size_t id)
 {
-    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_CANCEL, queue_dialog->GetId(), id);
-    wxQueueEvent(queue_dialog, evt);
+    if (!dialog)
+        return;
+    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_CANCEL, dialog->GetId(), id);
+    wxQueueEvent(dialog, evt);
 }
 
 void PrintHostJobQueue::priv::start_bg_thread()
@@ -157,8 +178,21 @@ void PrintHostJobQueue::priv::stop_bg_thread()
 // 10
 void PrintHostJobQueue::priv::emit_waittime(int waittime, size_t id)
 {
-    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_WAIT, queue_dialog->GetId(), id, waittime, 0);
-    wxQueueEvent(queue_dialog, evt);
+    auto evt = new PrintHostQueueDialog::Event(GUI::EVT_PRINTHOST_WAIT, dialog->GetId(), id, waittime, 0);
+    wxQueueEvent(dialog, evt);
+}
+
+//dk14
+void PrintHostJobQueue::priv::emit_pending_waittimes()
+{
+    const auto now = std::chrono::system_clock::now();
+    auto jobs = channel_jobs.lock_read();
+    size_t id = job_id + 1;
+    for (const auto& job : *jobs) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - job.create_time).count();
+        const auto remaining = job.sendinginterval - elapsed;
+        emit_waittime(remaining > 0 ? static_cast<int>(remaining) : 0, id++);
+    }
 }
 
 void PrintHostJobQueue::priv::bg_thread_main()
@@ -169,10 +203,6 @@ void PrintHostJobQueue::priv::bg_thread_main()
         // Pick up jobs from the job channel:
         while (! bg_exit) {
             auto job = channel_jobs.pop();   // Sleeps in a cond var if there are no jobs
-            if (!vec_jobs.empty())
-                vec_jobs.erase(vec_jobs.begin());
-            if (!vec_jobs_id.empty())
-                vec_jobs_id.erase(vec_jobs_id.begin());
             if (job.empty()) {
                 // This happens when the thread is being stopped
                 break;
@@ -244,14 +274,7 @@ void PrintHostJobQueue::priv::progress_fn(Http::Progress progress, bool &cancel)
             prev_progress = gui_progress;
         }
     }
-        for (int i = 0; i < vec_jobs.size(); i++) {
-            std::chrono::system_clock::time_point curr_time = std::chrono::system_clock::now();
-            auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(curr_time - vec_jobs[i].create_time);
-            emit_waittime((vec_jobs[i].sendinginterval - (diff.count() / 1000)) > 0 ?
-                                (vec_jobs[i].sendinginterval - (diff.count() / 1000)) :
-                                0,
-                            vec_jobs_id[i]);
-        }
+    emit_pending_waittimes();//dk14
 }
 
 void PrintHostJobQueue::priv::remove_source(const fs::path &path)
@@ -306,12 +329,7 @@ void PrintHostJobQueue::priv::perform_job(PrintHostJob the_job)
 
     emit_waittime((the_job.sendinginterval - (diff.count() / 1000)) > 0 ? (the_job.sendinginterval - (diff.count() / 1000)) : 0, job_id);
 
-    for (int i = 0; i < vec_jobs.size(); i++) {
-        emit_waittime((vec_jobs[i].sendinginterval - (diff.count() / 1000)) > 0 ?
-                            (vec_jobs[i].sendinginterval - (diff.count() / 1000)) :
-                            0,
-                        vec_jobs_id[i]);
-    }
+    emit_pending_waittimes();//dk14
     
 
     if (diff.count() > (the_job.sendinginterval)* 1000) {
@@ -331,12 +349,17 @@ void PrintHostJobQueue::priv::perform_job(PrintHostJob the_job)
     {
         emit_progress(0);   // Indicate the upload is starting
 
-        bool success = the_job.printhost->upload(std::move(the_job.upload_data),
-            [this](Http::Progress progress, bool &cancel) { this->progress_fn(std::move(progress), cancel); },
-            [this](wxString error) {
-                emit_error(std::move(error));
-            }
-        );
+        //dk14 With custom upload channel, keep queue flow; per-device errors go to batch aggregation.
+        const bool silent_error = static_cast<bool>(the_job.upload_override);
+        PrintHost::ProgressFn progress_cb = [this](Http::Progress progress, bool &cancel) { this->progress_fn(std::move(progress), cancel); };
+        PrintHost::ErrorFn    error_cb    = [this, silent_error](wxString error) {
+            emit_error(std::move(error), silent_error);
+        };
+
+        //dk14 Multi-device tasks use HTTP/P2P callbacks; normal tasks keep original upload API.
+        bool success = the_job.upload_override
+            ? the_job.upload_override(*the_job.printhost, std::move(the_job.upload_data), progress_cb, error_cb)
+            : the_job.printhost->upload(std::move(the_job.upload_data), progress_cb, error_cb);
 
         if (success) {
             emit_progress(100);
@@ -346,11 +369,11 @@ void PrintHostJobQueue::priv::perform_job(PrintHostJob the_job)
 
 void PrintHostJobQueue::enqueue(PrintHostJob job)
 {
+    // Create the dialog before the upload thread runs. The worker only posts to it.
+    if (PrintHostQueueDialog *dlg = p->ensure_dialog())
+        dlg->append_job(job);
     p->start_bg_thread();
-    p->queue_dialog->append_job(job);
     p->channel_jobs.push(std::move(job));
-    p->vec_jobs.push_back(std::move(job));
-    p->vec_jobs_id.push_back(p->job_id + p->vec_jobs.size());
 }
 
 

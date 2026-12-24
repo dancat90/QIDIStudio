@@ -1,35 +1,34 @@
-#include "WebViewDialog.hpp"
+ï»¿#include "WebViewDialog.hpp"
+#include "WebViewSecurity.hpp"
 
 #include "I18N.hpp"
 #include "slic3r/GUI/wxExtensions.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
+#include "libslic3r/PerfTrace.hpp"
 #include "libslic3r_version.h"
 #include "../Utils/Http.hpp"
 
-#include <ctime>
 #include <regex>
 #include <utility>
+#include <algorithm>
 
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/chrono.hpp>
 #include <boost/beast/core/detail/base64.hpp>
 #include <boost/algorithm/string.hpp>
-#include <boost/uuid/uuid.hpp>
-#include <boost/uuid/uuid_generators.hpp>
-#include <boost/uuid/uuid_io.hpp>
 
 #include <wx/sizer.h>
 #include <wx/toolbar.h>
 #include <wx/textdlg.h>
 #include <wx/url.h>
-#include <wx/webview.h>
-#include <wx/wx.h>
 
 #include <slic3r/GUI/Widgets/WebView.hpp>
 #include "slic3r/GUI/Widgets/StateColor.hpp"
+#include "libslic3r/Log.hpp"
 
+//y
 #ifdef __WXMSW__
 #include <WebView2.h>
 #include <wrl/client.h>
@@ -38,6 +37,10 @@
 #if QDT_RELEASE_TO_PUBLIC
 #include "../QIDI/QIDINetwork.hpp"
 #endif
+#include <boost/uuid/uuid.hpp>
+#include <boost/uuid/uuid_generators.hpp>
+#include <boost/uuid/uuid_io.hpp>
+
 
 namespace pt = boost::property_tree;
 
@@ -58,6 +61,7 @@ namespace GUI {
         return lower.StartsWith("about:blank");
     }
 
+//y
 #ifdef __WXMSW__
     // Set an HttpOnly cookie via WebView2 CookieManager.
     // This must be called when the WebView is already created (e.g. after
@@ -166,6 +170,25 @@ namespace GUI {
     }
 #endif // __WXMSW__
 
+    std::string GetSafeWebUrlForLog(const wxString &url)
+    {
+        std::string safe_url = url.ToUTF8().data();
+        const size_t sensitive_part = safe_url.find_first_of("?#");
+        if (sensitive_part != std::string::npos)
+            safe_url.erase(sensitive_part);
+        return safe_url.empty() ? "<empty>" : safe_url;
+    }
+
+    bool IsMakerWorldSignInUrl(const wxString &url)
+    {
+        return url.Contains("/api/sign-in/ticket");
+    }
+
+    bool IsMakerWorldAuthenticationPage(const wxString &url)
+    {
+        const wxString lower = url.Lower();
+        return lower.Contains("/login") || lower.Contains("/sign-in") || lower.Contains("/agree-terms");
+    }
     }
 
     BEGIN_EVENT_TABLE(WebViewPanel, wxPanel)
@@ -175,61 +198,44 @@ namespace GUI {
 
 WebViewPanel::WebViewPanel(wxWindow *parent)
         : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize)
-        , m_contentname("home")
  {
-    m_Region = wxGetApp().app_config->get_country_code();
-    m_loginstatus = -1;
+     PERF_TRACE("Creating WebViewPanel");
 
-    // Connect the webview events
-    Bind(wxEVT_WEBVIEW_NAVIGATING, &WebViewPanel::OnNavigationRequest, this);
-    Bind(wxEVT_WEBVIEW_NAVIGATED, &WebViewPanel::OnNavigationComplete, this);
-    Bind(wxEVT_WEBVIEW_LOADED, &WebViewPanel::OnDocumentLoaded, this);
-    Bind(wxEVT_WEBVIEW_TITLE_CHANGED, &WebViewPanel::OnTitleChanged, this);
-    Bind(wxEVT_WEBVIEW_ERROR, &WebViewPanel::OnError, this);
-    Bind(wxEVT_WEBVIEW_NEWWINDOW, &WebViewPanel::OnNewWindow, this);
-    Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, &WebViewPanel::OnScriptMessage, this);
-    Bind(EVT_RESPONSE_MESSAGE, &WebViewPanel::OnScriptResponseMessage, this);
-    // Reposition login overlay when panel is resized
-    Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
-        e.Skip();
-        if (m_is_login_showing && m_browserLogin) {
-            int leftWidth = FromDIP(224);
-            int totalW    = GetSize().GetWidth();
-            int totalH    = GetSize().GetHeight();
-            m_browserLogin->SetSize(leftWidth, 0, totalW - leftWidth, totalH);
-        }
-    });
+     m_Region      = wxGetApp().app_config->get_country_code();
+     m_loginstatus = -1;
 
-    wxString UrlLeft  = wxString::Format("file://%s/web/homepage3/left.html", from_u8(resources_dir()));
-    wxString UrlRight = wxString::Format("file://%s/web/homepage3/home.html", from_u8(resources_dir()));
-    wxString UrlWiki  = wxString::Format("file://%s/web/homepage3/wiki.html", from_u8(resources_dir()));
+     // Connect the webview events
+     Bind(wxEVT_WEBVIEW_NAVIGATING, &WebViewPanel::OnNavigationRequest, this);
+     Bind(wxEVT_WEBVIEW_NAVIGATED, &WebViewPanel::OnNavigationComplete, this);
+     Bind(wxEVT_WEBVIEW_LOADED, &WebViewPanel::OnDocumentLoaded, this);
+     Bind(wxEVT_WEBVIEW_TITLE_CHANGED, &WebViewPanel::OnTitleChanged, this);
+     Bind(wxEVT_WEBVIEW_ERROR, &WebViewPanel::OnError, this);
+     Bind(wxEVT_WEBVIEW_NEWWINDOW, &WebViewPanel::OnNewWindow, this);
+     Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, &WebViewPanel::OnScriptMessage, this);
+     Bind(EVT_RESPONSE_MESSAGE, &WebViewPanel::OnScriptResponseMessage, this);
 
-    //y83
-    wxString region_param;
+     wxString UrlLeft  = wxString::Format("file://%s/web/homepage3/left.html", from_u8(resources_dir()));
+     wxString UrlRight = wxString::Format("file://%s/web/homepage3/home.html", from_u8(resources_dir()));
+     wxString UrlWiki  = wxString::Format("file://%s/web/homepage3/wiki.html", from_u8(resources_dir()));
+     wxString wiki_region_param;
     if (!m_Region.empty())
-        region_param = wxString::Format("region=%s", from_u8(m_Region));
+        wiki_region_param = wxString::Format("region=%s", from_u8(m_Region));
+    if (!wiki_region_param.empty())
+        UrlWiki = wxString::Format("file://%s/web/homepage3/wiki.html?%s", from_u8(resources_dir()), wiki_region_param);
 
-    wxString strlang = GetStudioLanguage();
-    //y83
+     wxString strlang = GetStudioLanguage();
     if (strlang != "")
     {
-        if (!region_param.empty()) {
-            UrlLeft = wxString::Format("file://%s/web/homepage3/left.html?lang=%s&%s", from_u8(resources_dir()), strlang, region_param);
-            UrlRight = wxString::Format("file://%s/web/homepage3/home.html?lang=%s&%s", from_u8(resources_dir()), strlang, region_param);
-            UrlWiki = wxString::Format("file://%s/web/homepage3/wiki.html?lang=%s&%s", from_u8(resources_dir()), strlang, region_param);
-        } else {
-            UrlLeft = wxString::Format("file://%s/web/homepage3/left.html?lang=%s", from_u8(resources_dir()), strlang);
-            UrlRight = wxString::Format("file://%s/web/homepage3/home.html?lang=%s", from_u8(resources_dir()), strlang);
-            UrlWiki = wxString::Format("file://%s/web/homepage3/wiki.html?lang=%s", from_u8(resources_dir()), strlang);
-        }
-    } else if (!region_param.empty()) {
-        UrlLeft = wxString::Format("file://%s/web/homepage3/left.html?%s", from_u8(resources_dir()), region_param);
-        UrlRight = wxString::Format("file://%s/web/homepage3/home.html?%s", from_u8(resources_dir()), region_param);
-        UrlWiki = wxString::Format("file://%s/web/homepage3/wiki.html?%s", from_u8(resources_dir()), region_param);
-    }
+        UrlLeft = wxString::Format("file://%s/web/homepage3/left.html?lang=%s", from_u8(resources_dir()), strlang);
+         UrlRight = wxString::Format("file://%s/web/homepage3/home.html?lang=%s", from_u8(resources_dir()), strlang);
+         if (!wiki_region_param.empty())
+             UrlWiki = wxString::Format("file://%s/web/homepage3/wiki.html?lang=%s&%s", from_u8(resources_dir()), strlang, wiki_region_param);
+         else
+             UrlWiki = wxString::Format("file://%s/web/homepage3/wiki.html?lang=%s", from_u8(resources_dir()), strlang);
+     }
 
     topsizer = new wxBoxSizer(wxVERTICAL);
-    
+
 #if !QDT_RELEASE_TO_PUBLIC
     // Create the button
     bSizer_toolbar = new wxBoxSizer(wxHORIZONTAL);
@@ -322,7 +328,7 @@ WebViewPanel::WebViewPanel(wxWindow *parent)
 
     // LeftMenu webview
     m_leftfirst   = false;
-    m_browserLeft = WebView::CreateWebView(this, UrlLeft);
+    m_browserLeft = WebView::CreateWebView(this, UrlLeft, "LeftMenu");
     if (m_browserLeft == nullptr) {
         wxLogError("Could not init m_browser");
         return;
@@ -332,14 +338,14 @@ WebViewPanel::WebViewPanel(wxWindow *parent)
     m_browserLeft->SetMaxSize(wxSize(FromDIP(224), -1));
 
     // Create the webview
-    m_browser = WebView::CreateWebView(this, UrlRight);
+    m_browser = WebView::CreateWebView(this, UrlRight, "Home");
     if (m_browser == nullptr) {
         wxLogError("Could not init m_browser");
         return;
     }
 
     // Makerworld webview
-    m_browserMW = WebView::CreateWebView(m_online_container, "about:blank");
+    m_browserMW = WebView::CreateWebView(m_online_container, "about:blank", "Makerworld");
     if (m_browserMW == nullptr) {
         wxLogError("Could not init  m_browserMW");
         return;
@@ -349,7 +355,7 @@ WebViewPanel::WebViewPanel(wxWindow *parent)
     m_onlinefirst    = false;
 
     // MakerLab webview
-    m_browserML = WebView::CreateWebView(m_online_container, "about:blank");
+    m_browserML = WebView::CreateWebView(m_online_container, "about:blank", "QIDIMaker");
     if (m_browserML == nullptr) {
         wxLogError("Could not init  m_browserML");
         return;
@@ -359,7 +365,7 @@ WebViewPanel::WebViewPanel(wxWindow *parent)
     m_MakerLabFirst = false;
 
     // PrintHistory webview
-    m_browserPH = WebView::CreateWebView(this, "about:blank");
+    m_browserPH = WebView::CreateWebView(this, "about:blank", "PrintHistory");
     if (m_browserPH == nullptr) {
         wxLogError("Could not init  m_browserPH");
         return;
@@ -369,21 +375,13 @@ WebViewPanel::WebViewPanel(wxWindow *parent)
     m_printhistoryfirst = false;
 
     // Wiki webview
-    m_browserWiki = WebView::CreateWebView(this, UrlWiki);
+    m_browserWiki = WebView::CreateWebView(this, UrlWiki, "Wiki");
     if (m_browserWiki == nullptr) {
         wxLogError("Could not init  m_browserWiki");
         return;
     }
     m_browserWiki->Hide();
     m_WikiFirst = false;
-
-    // Login overlay webview
-    m_browserLogin = WebView::CreateWebView(this, "about:blank");
-    if (m_browserLogin == nullptr) {
-        wxLogError("Could not init m_browserLogin");
-        return;
-    }
-    m_browserLogin->Hide();
 
     // Position
     m_home_web->Add(m_browserLeft, 0, wxEXPAND | wxALL, 0);
@@ -511,6 +509,7 @@ WebViewPanel::WebViewPanel(wxWindow *parent)
 
     Bind(wxEVT_SHOW, [this](auto &e) {
         if (e.IsShown() && m_has_pending_staff_pick) {
+            //lp02
             SendQidiModelList(true);
         }
     });
@@ -518,7 +517,7 @@ WebViewPanel::WebViewPanel(wxWindow *parent)
 
 WebViewPanel::~WebViewPanel()
 {
-    // BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << " Start";
+    BOOST_LOG_TRIVIAL(trace) << "Start";
     SetEvtHandlerEnabled(false);
 
     delete m_tools_menu;
@@ -528,74 +527,58 @@ WebViewPanel::~WebViewPanel()
         delete m_LoginUpdateTimer;
         m_LoginUpdateTimer = NULL;
     }
-    // BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << " End";
+    BOOST_LOG_TRIVIAL(trace) << "End";
 }
 
 void WebViewPanel::ResetWholePage()
 {
     std::string tmp_Region = wxGetApp().app_config->get_country_code();
+    
+    //y86
     //if (tmp_Region == m_Region) return;
 
     m_Region = tmp_Region;
 
-    //y83 Build new URLs with updated region
-    wxString region_param;
-    if (!m_Region.empty())
-        region_param = wxString::Format("region=%s", from_u8(m_Region));
+    //loginstatus
+    m_loginstatus = -1;
 
-    wxString strlang = GetStudioLanguage();
+    //left
+    if (m_browserLeft != nullptr && m_leftfirst) m_browserLeft->Reload();
 
-    // ---- Left browser ----
-    if (m_browserLeft != nullptr) {
-        wxString newLeftUrl;
-        if (strlang != "") {
-            if (!region_param.empty())
-                newLeftUrl = wxString::Format("file://%s/web/homepage3/left.html?lang=%s&%s", from_u8(resources_dir()), strlang, region_param);
-            else
-                newLeftUrl = wxString::Format("file://%s/web/homepage3/left.html?lang=%s", from_u8(resources_dir()), strlang);
-        } else if (!region_param.empty()) {
-            newLeftUrl = wxString::Format("file://%s/web/homepage3/left.html?%s", from_u8(resources_dir()), region_param);
-        } else {
-            newLeftUrl = wxString::Format("file://%s/web/homepage3/left.html", from_u8(resources_dir()));
-        }
-        m_browserLeft->LoadURL(newLeftUrl);
-    }
-    m_leftfirst = false;
+    //right
+    json m_Res           = json::object();
+    m_Res["command"]     = "homepage_rightarea_reset";
+    m_Res["sequence_id"] = "10001";
 
-    // ---- Right (home) browser ----
-    if (m_browser != nullptr) {
-        wxString newRightUrl;
-        if (strlang != "") {
-            if (!region_param.empty())
-                newRightUrl = wxString::Format("file://%s/web/homepage3/home.html?lang=%s&%s", from_u8(resources_dir()), strlang, region_param);
-            else
-                newRightUrl = wxString::Format("file://%s/web/homepage3/home.html?lang=%s", from_u8(resources_dir()), strlang);
-        } else if (!region_param.empty()) {
-            newRightUrl = wxString::Format("file://%s/web/homepage3/home.html?%s", from_u8(resources_dir()), region_param);
-        } else {
-            newRightUrl = wxString::Format("file://%s/web/homepage3/home.html", from_u8(resources_dir()));
-        }
-        m_browser->LoadURL(newRightUrl);
-    }
+    wxString strJS = wxString::Format("window.postMessage(%s)", m_Res.dump(-1, ' ', false, json::error_handler_t::ignore));
+    RunScript(strJS);
 
-    // ---- Wiki browser ----
-    if (m_browserWiki != nullptr) {
-        wxString newWikiUrl;
-        if (strlang != "") {
-            if (!region_param.empty())
-                newWikiUrl = wxString::Format("file://%s/web/homepage3/wiki.html?lang=%s&%s", from_u8(resources_dir()), strlang, region_param);
-            else
-                newWikiUrl = wxString::Format("file://%s/web/homepage3/wiki.html?lang=%s", from_u8(resources_dir()), strlang);
-        } else if (!region_param.empty()) {
-            newWikiUrl = wxString::Format("file://%s/web/homepage3/wiki.html?%s", from_u8(resources_dir()), region_param);
-        } else {
-            newWikiUrl = wxString::Format("file://%s/web/homepage3/wiki.html", from_u8(resources_dir()));
-        }
-        m_browserWiki->LoadURL(newWikiUrl);
-    }
+    //online
+    SetMakerworldModelID("");
+    m_onlinefirst = false;
+    m_online_type.Clear();
+
+    //PrintHistory
+    SetPrintHistoryTaskID(0);
+    m_printhistoryfirst = false;
+
+    //MakerLab
+    m_MakerLabFirst = false;
+    SetMakerlabUrl("");
+
+    //Wiki
     m_WikiFirst = false;
     m_Wiki_LastUrl.Clear();
 
+    // The left panel was reloaded above, which drops the online/makerlab menu
+    // items back to their CSS-hidden default. Clear the retry state as well, or
+    // the heartbeat would treat them as still loaded and never fetch them again.
+    m_makerlab_loaded    = false;
+    m_academy_loaded         = false;
+    m_content_retry_last     = std::chrono::steady_clock::now();
+    m_content_retry_interval = CONTENT_RETRY_INTERVAL_MIN;
+
+//y
     // ---- Online / MakerWorld ----
     SetMakerworldModelID("");
     if (wxGetApp().app_config->get("staff_pick_switch") == "true")
@@ -611,6 +594,7 @@ void WebViewPanel::ResetWholePage()
     // ---- MakerLab ----
     m_MakerLabFirst = false;
     SetMakerlabUrl("");
+//y
 }
 
 //cj_5
@@ -674,7 +658,12 @@ void WebViewPanel::MWLoad()
 
 	wxString mw_jumpurl = "";
     wxString language_code = wxString::FromUTF8(GetStudioLanguage()).BeforeFirst('_');
-    mw_jumpurl = wxString::Format("https://www.qidimaker.com/en/studio?_lang=%s&_modelId=%s", language_code, wxString(m_online_moddlId));
+    //dk13
+    std::string maker_host = QIDIMakerUrlBuilder::getInstance().get_maker_host();
+    wxString web_host = wxString::FromUTF8(maker_host.substr(0, maker_host.find('/', maker_host.find("://") + 3)));
+    wxString lang_seg = web_host.Contains(".cn") ? "zh" : "en";
+    wxString cookie_domain = web_host.AfterFirst('/').AfterFirst('/');
+    mw_jumpurl = wxString::Format("%s/%s/studio?_lang=%s&_modelId=%s", web_host, lang_seg, language_code, wxString(m_online_moddlId));
     //mw_jumpurl = wxString::Format("https://api-test.qidi3dprinter.com/zh/studio?_lang=%s&_modelId=%s", language_code, wxString(m_online_moddlId));
 
 	m_online_moddlId = "";
@@ -697,7 +686,7 @@ void WebViewPanel::MWLoad()
 		double expires = static_cast<double>(std::time(nullptr)) + 604800.0;
 		SetWebView2Cookie(m_browserMW, "token",
 			wxString::FromUTF8(authToken),
-			"www.qidimaker.com", "/",
+			cookie_domain, "/",
 			//"192.168.110.105:443", "/",
 			true /*secure*/, true /*httpOnly*/,
 			expires);
@@ -710,7 +699,7 @@ void WebViewPanel::MWLoad()
 		// 	expires);
 	}
 #endif
-    wxGetApp().CallAfter([this, mw_jumpurl]() {
+    wxGetApp().CallAfter([this, mw_jumpurl, cookie_domain]() {
 #ifndef __WXMSW__
 		std::string authToken = wxGetApp().app_config->get("user_token");
 		if (!authToken.empty()) {
@@ -720,7 +709,7 @@ void WebViewPanel::MWLoad()
 			double expires = static_cast<double>(std::time(nullptr)) + 604800.0;
 			WebView::SetTokenCookie(m_browserMW, "token",
 				wxString::FromUTF8(authToken),
-				"www.qidimaker.com", "/",
+				cookie_domain, "/",
 				true /*secure*/, true /*httpOnly*/,
 				expires);
 		}
@@ -745,19 +734,12 @@ wxString WebViewPanel::MakeDisconnectUrl(std::string MenuName)
 
 void WebViewPanel::load_url(wxString& url)
 {
-    //m_browser->Unbind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, &WebViewPanel::onLoginHandle, this, m_browser->GetId());
     this->Show();
     this->Raise();
-    if (m_url != nullptr) {
+    m_url->SetLabelText(url);
 
-        m_url->SetLabelText(url);
-        if (wxGetApp().get_mode() == comDevelop)
-            wxLogMessage(m_url->GetValue());
-    }
-    if (m_browser->GetCurrentURL().Contains("home.html") && url.Contains("home.html")) {
-        BOOST_LOG_TRIVIAL(fatal) << m_browser->GetCurrentURL();
-        return;
-    }
+    if (wxGetApp().get_mode() == comDevelop)
+        wxLogMessage(m_url->GetValue());
     m_browser->LoadURL(url);
     m_browser->SetFocus();
     UpdateState();
@@ -983,6 +965,13 @@ void WebViewPanel::OnFreshLoginStatus(wxTimerEvent &event)
 {
     //wxString mwnow = m_browserMW->GetCurrentURL();
 
+    if (m_makerworld_sso_navigation_pending &&
+        std::chrono::steady_clock::now() - m_makerworld_sso_navigation_started_at > std::chrono::seconds(15)) {
+        BOOST_LOG_TRIVIAL(error) << "MakerWorld SSO: flow=" << m_makerworld_sso_flow_id
+                                 << " sign-in navigation timed out";
+        m_makerworld_sso_navigation_pending = false;
+    }
+
     auto mainframe = Slic3r::GUI::wxGetApp().mainframe;
     if (mainframe && mainframe->m_webview == this)
         Slic3r::GUI::wxGetApp().get_login_info();
@@ -1007,7 +996,7 @@ void WebViewPanel::OnFreshLoginStatus(wxTimerEvent &event)
             }
         }
 
-        if (m_TaskInfo == "" && m_browser && phShow != "false")
+        if (m_TaskInfo == "" && m_browser && phShow != "false" && !IsMenuAccessDisabled("printhistory"))
         {
             SetPrintHistoryTaskID(0);
             ShowUserPrintTask(true);
@@ -1027,58 +1016,54 @@ void WebViewPanel::OnFreshLoginStatus(wxTimerEvent &event)
 
         if (m_TaskInfo != "" && m_browser) ShowUserPrintTask(false);
     }
+
+    // Re-fetch the home-page content whose cloud request failed earlier, typically
+    // because Studio was started with no network: without this the menus stay
+    // hidden until the user happens to switch tabs (home.js OnBoardChange refetches
+    // lazily) or, for the academy list, until a restart. Throttled with a
+    // doubling interval so an offline session, or a server that keeps answering
+    // with an error, does not fire requests and log lines on every 2s tick.
+    auto now = std::chrono::steady_clock::now();
+    if (now - m_content_retry_last >= m_content_retry_interval) {
+        m_content_retry_last = now;
+        bool retried = false;
+
+        // staff_pick_switch off is a deliberate user choice, not a failure, so it
+        // must not be retried back into view. Without model mall, or while access
+        // is restricted, the success callback bails out before setting
+        // m_online_type, so it would never stop.
+        if (m_online_type.IsEmpty() && wxGetApp().has_model_mall() && !IsMenuAccessDisabled("online") &&
+            wxGetApp().app_config->get("staff_pick_switch") == "true") {
+            //lp02
+            SendQidiModelList(true);
+            retried = true;
+        }
+
+        if (!m_makerlab_loaded && !IsMenuAccessDisabled("makerlab")) {
+            SendMakerlabList();
+            retried = true;
+        }
+
+        // Nothing to push until the user has opened the wiki tab at least once;
+        // before that m_browserWiki is still about:blank.
+        if (m_WikiFirst && !m_academy_loaded) {
+            get_academy_list();
+            retried = true;
+        }
+
+        if (retried)
+            m_content_retry_interval = std::min(m_content_retry_interval * 2, CONTENT_RETRY_INTERVAL_MAX);
+    }
 }
 
-
+//y
 void WebViewPanel::onLoginHandle(const wxWebViewEvent& evt)
 {
 	// Login success: keep overlay visible during the modal login dialog,
 	// then hide it and restore the previous page once the flow completes.
 	CallAfter([this] {
 		wxGetApp().request_login(true);
-			// Capture prev BEFORE HideLoginOverlay clears m_pre_login_contentname
-			std::string prev = m_pre_login_contentname.empty() ? "home" : m_pre_login_contentname;
-			HideLoginOverlay();
-// 		if (prev == "online" || prev == "makerlab" || prev == "printhistory") {
-// 			SwitchWebContent(prev, 1 /*refresh*/);
-// 		} else {
-// 			SwitchWebContent(prev, 0);
-// 		}
 	});
-}
-
-// Login overlay helpers
-
-void WebViewPanel::ShowLoginOverlay()
-{
-    if (!m_browserLogin) return;
-
-    // Save current page BEFORE SwitchWebContent overwrites m_contentname
-    m_pre_login_contentname = m_contentname;
-
-    // Position the login WebView to cover the content area (right of left menu).
-    // Left menu is FromDIP(224) wide; login overlay fills the rest.
-    int leftWidth  = FromDIP(224);
-    int totalW     = GetSize().GetWidth();
-    int totalH     = GetSize().GetHeight();
-    m_browserLogin->SetSize(leftWidth, 0, totalW - leftWidth, totalH);
-    m_browserLogin->Raise();
-
-    SwitchWebContent("login", 0);
-
-}
-
-void WebViewPanel::HideLoginOverlay()
-{
-    if (!m_browserLogin || !m_is_login_showing) return;
-
-    m_is_login_showing = false;
-    m_browserLogin->Unbind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED,
-                           &WebViewPanel::onLoginHandle, this, m_browserLogin->GetId());
-    m_browserLogin->Hide();
-
-    // The underlying content was never hidden ¡ª just covered. No restore needed.
-    m_pre_login_contentname.clear();
 }
 
 void WebViewPanel::SendRecentList(int images)
@@ -1096,6 +1081,11 @@ void WebViewPanel::SendRecentList(int images)
 
 void WebViewPanel::SendDesignStaffpick(bool on)
 {
+    if (on && IsMenuAccessDisabled("online")) {
+        m_has_pending_staff_pick = false;
+        return;
+    }
+
     static long long StaffPickMs = 0;
 
     auto      now       = std::chrono::system_clock::now();
@@ -1125,9 +1115,17 @@ void WebViewPanel::SendDesignStaffpick(bool on)
                         return;
                     }
                     CallAfter([this, body] {
-                        json jPrefer = json::parse(body);
+                        // Runs outside the try/catch below; an uncaught exception
+                        // here reaches OnExceptionInMainLoop and terminates Studio.
+                        int nRecommendStatus = 0;
+                        try {
+                            json jPrefer     = json::parse(body);
+                            nRecommendStatus = jPrefer.value("recommendStatus", 0);
+                        } catch (const std::exception &e) {
+                            BOOST_LOG_TRIVIAL(warning) << "get_mw_user_preference parse failed: " << e.what();
+                            return;
+                        }
 
-                        int nRecommendStatus = jPrefer["recommendStatus"];
                         if (nRecommendStatus != 1 && nRecommendStatus != 3)
                         {
                             // Default : Staff Pick
@@ -1137,7 +1135,7 @@ void WebViewPanel::SendDesignStaffpick(bool on)
                                     return;
                                 }
                                 CallAfter([this, body] {
-                                    if (!wxGetApp().has_model_mall()) return;
+                                    if (!wxGetApp().has_model_mall() || IsMenuAccessDisabled("online")) return;
 
                                     auto body2 = from_u8(body);
                                     body2.insert(1, "\"command\": \"modelmall_model_advise_get\", ");
@@ -1156,7 +1154,7 @@ void WebViewPanel::SendDesignStaffpick(bool on)
                                     return;
                                 }
                                 CallAfter([this, body] {
-                                    if (!wxGetApp().has_model_mall()) return;
+                                    if (!wxGetApp().has_model_mall() || IsMenuAccessDisabled("online")) return;
 
                                     auto body2 = from_u8(body);
                                     body2.insert(1, "\"command\": \"modelmall_model_customized_get\", ");
@@ -1176,12 +1174,12 @@ void WebViewPanel::SendDesignStaffpick(bool on)
             {
                 // Default : Staff Pick
                 get_design_staffpick(0, 10, [this](std::string body) {
-                    //if (body.empty() || body.front() != '{') {
-                    //    BOOST_LOG_TRIVIAL(warning) << "get_design_staffpick failed " + body;
-                   //     return;
-                   // }
+                    if (body.empty() || body.front() != '{') {
+                        BOOST_LOG_TRIVIAL(warning) << "get_design_staffpick failed " + body;
+                        return;
+                    }
                     CallAfter([this, body] {
-                        if (!wxGetApp().has_model_mall()) return;
+                        if (!wxGetApp().has_model_mall() || IsMenuAccessDisabled("online")) return;
 
                         auto body2 = from_u8(body);
                         body2.insert(1, "\"command\": \"modelmall_model_advise_get\", ");
@@ -1202,12 +1200,12 @@ void WebViewPanel::SendDesignStaffpick(bool on)
             SetLeftMenuShow("online", 0);
         }
     } catch (nlohmann::detail::parse_error &err) {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse got a nlohmann::detail::parse_error, reason = " << err.what();
+        BOOST_LOG_TRIVIAL(error) << "parse got a nlohmann::detail::parse_error, reason = " << err.what();
         return;
     } catch (std::exception &e) {
         // wxMessageBox(e.what(), "", MB_OK);
         // wxLogMessage("GUIDE: LoadFamily Error: %s", e.what());
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse got exception: " << e.what();
+        BOOST_LOG_TRIVIAL(error) << "parse got exception: " << e.what();
         return;
     }
 
@@ -1229,8 +1227,8 @@ void WebViewPanel::SendQidiModelList(bool on)
 
     try {
         if (on) {
-            std::string sguide = wxGetApp().app_config->get("firstguide", "finish");
-            if (sguide != "true") return;
+            // std::string sguide = wxGetApp().app_config->get("firstguide", "finish");
+            // if (sguide != "true") return;
 
             if (!IsShownOnScreen()) {
                 m_has_pending_staff_pick = true;
@@ -1268,10 +1266,10 @@ void WebViewPanel::SendQidiModelList(bool on)
             SetLeftMenuShow("online", 0);
         }
     } catch (nlohmann::detail::parse_error &err) {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse got a nlohmann::detail::parse_error, reason = " << err.what();
+        BOOST_LOG_TRIVIAL(error) << "parse got a nlohmann::detail::parse_error, reason = " << err.what();
         return;
     } catch (std::exception &e) {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse got exception: " << e.what();
+        BOOST_LOG_TRIVIAL(error) << "parse got exception: " << e.what();
         return;
     }
 
@@ -1348,6 +1346,7 @@ void WebViewPanel::get_academy_list()
                     resp["command"] = "academy_list_get";
                     auto payload = from_u8(resp.dump(-1, ' ', true));
                     WebView::RunScript(m_browserWiki, wxString::Format("HandleStudio(%s)", payload));
+                    m_academy_loaded = true;
                 } catch (const std::exception &e) {
                     BOOST_LOG_TRIVIAL(error) << "parse academy list failed: " << e.what();
                 }
@@ -1362,6 +1361,8 @@ void WebViewPanel::get_academy_list()
 
 void WebViewPanel::SendMakerlabList(  )
 {
+    if (IsMenuAccessDisabled("makerlab")) return;
+
     try {
         std::string sguide = wxGetApp().app_config->get("firstguide", "finish");
         if (sguide != "true") return;
@@ -1372,35 +1373,52 @@ void WebViewPanel::SendMakerlabList(  )
                 return;
             }
             CallAfter([this, body] {
-                auto body2 = from_u8(body);
+                if (IsMenuAccessDisabled("makerlab")) return;
 
-                json jLab = json::parse(body2);
-                if (jLab.contains("list"))
-                {
-                    int nSize = jLab["list"].size();
-                    if (nSize > 0)
+                // Runs outside the try/catch below; an uncaught exception here
+                // reaches OnExceptionInMainLoop and terminates Studio.
+                try {
+                    auto body2 = from_u8(body);
+
+                    json jLab = json::parse(body2);
+                    if (jLab.contains("list"))
                     {
-                        body2.insert(1, "\"command\": \"homepage_makerlab_get\", ");
-                        RunScript(wxString::Format("window.postMessage(%s)", body2));
+                        // A well-formed response ends the retry loop even when the
+                        // list is empty - that is a legitimate answer, not a failure.
+                        m_makerlab_loaded = true;
 
-                        SetLeftMenuShow("makerlab", 1);
+                        int nSize = jLab["list"].size();
+                        if (nSize > 0)
+                        {
+                            body2.insert(1, "\"command\": \"homepage_makerlab_get\", ");
+                            RunScript(wxString::Format("window.postMessage(%s)", body2));
+
+                            SetLeftMenuShow("makerlab", 1);
+                        }
                     }
+                } catch (const std::exception &e) {
+                    BOOST_LOG_TRIVIAL(warning) << "get_makerlab_list parse failed: " << e.what();
                 }
             });
         });
     } catch (nlohmann::detail::parse_error &err) {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse got a nlohmann::detail::parse_error, reason = " << err.what();
+        BOOST_LOG_TRIVIAL(error) << "parse got a nlohmann::detail::parse_error, reason = " << err.what();
         return;
     } catch (std::exception &e) {
         // wxMessageBox(e.what(), "", MB_OK);
         // wxLogMessage("GUIDE: LoadFamily Error: %s", e.what());
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": parse got exception: " << e.what();
+        BOOST_LOG_TRIVIAL(error) << "parse got exception: " << e.what();
         return;
     }
 }
 
 void WebViewPanel::OpenModelDetail(std::string id, NetworkAgent *agent)
 {
+    if (IsMenuAccessDisabled("online")) {
+        BOOST_LOG_TRIVIAL(info) << "open model detail blocked by minors decision";
+        return;
+    }
+
     SwitchLeftMenu("online");
 
     SetMakerworldModelID(id);
@@ -1425,7 +1443,7 @@ void WebViewPanel::ShowNetpluginTip()
     int nShow = 0;
     if (!bValid) nShow = 1;
 
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< boost::format(": bValid=%1%, nShow=%2%")%bValid %nShow;
+    BOOST_LOG_TRIVIAL(info) << boost::format("bValid=%1%, nShow=%2%")%bValid %nShow;
 
     json m_Res           = json::object();
     m_Res["command"]     = "network_plugin_installtip";
@@ -1434,7 +1452,7 @@ void WebViewPanel::ShowNetpluginTip()
 
     wxString strJS = wxString::Format("window.postMessage(%s)", m_Res.dump(-1, ' ', false, json::error_handler_t::ignore));
 
-    RunScriptLeft(strJS);
+    RunScriptLeft(strJS, true);
 }
 
 void WebViewPanel::get_design_staffpick(int offset, int limit, std::function<void(std::string)> callback)
@@ -1447,7 +1465,10 @@ void WebViewPanel::get_design_staffpick(int offset, int limit, std::function<voi
         .header("Content-Type", "application/json")
         .on_complete([this, callback](std::string body, unsigned status) { callback(body); })
         .on_error([this, callback](std::string body, std::string error, unsigned status) {
-            callback(body + error);
+            // A 4xx/5xx often carries a JSON error body. Prefix it so the caller's
+            // '{' check rejects it instead of posting it as the model list and
+            // ending the staff pick retry.
+            callback("HTTP " + std::to_string(status) + " " + error + " " + body);
         })
         .perform();
 }
@@ -1460,7 +1481,11 @@ void WebViewPanel::get_makerlab_list(std::function<void(std::string)> callback)
     http.header("accept", "application/json")
         .header("Content-Type", "application/json")
         .on_complete([this, callback](std::string body, unsigned status) { callback(body); })
-        .on_error([this, callback](std::string body, std::string error, unsigned status) { callback(body + error); })
+        .on_error([this, callback](std::string body, std::string error, unsigned status) {
+            // Same as get_design_staffpick: a JSON error body, or a truncated one
+            // from a timed-out transfer, must not pass the caller's '{' check.
+            callback("HTTP " + std::to_string(status) + " " + error + " " + body);
+        })
         .perform();
 }
 
@@ -1477,6 +1502,11 @@ void WebViewPanel::SetMakerlabUrl(std::string url) {
 
 void WebViewPanel::OpenOneMakerlab(std::string url)
 {
+    if (IsMenuAccessDisabled("makerlab")) {
+        BOOST_LOG_TRIVIAL(info) << "open makerlab blocked by minors decision";
+        return;
+    }
+
     NetworkAgent *agent    = GUI::wxGetApp().getAgent();
     if (!agent) return;
 
@@ -1506,7 +1536,7 @@ bool WebViewPanel::SaveBase64ToLocal(std::string Base64Buf, std::string FileName
     char *DstBuf = new char[nSize + 1];
     if (!DstBuf)
     {
-        // BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": New Failed. Memory Not Enough";
+        BOOST_LOG_TRIVIAL(trace) << "New Failed. Memory Not Enough";
         return false;
     }
     memset(DstBuf, 0, nSize + 1);
@@ -1532,24 +1562,29 @@ bool WebViewPanel::SaveBase64ToLocal(std::string Base64Buf, std::string FileName
     std::string separatorStr(1, separator);
 
     download_path = wxString::FromUTF8(wxGetApp().app_config->get("download_path"));
-    download_file = download_path + separatorStr + FileName + "_" + ss.str() + "_" + GenerateRandomString(4) + "."+ FileTail;
+
+    wxString safe_name = boost::filesystem::path(wxString(FileName.c_str(), wxConvLibc).wc_str()).filename().wstring();
+    if (safe_name.empty() || safe_name == "." || safe_name == "..")
+        safe_name = "makerlab";
+
+    download_file = download_path + separatorStr + safe_name + "_" + ss.str() + "_" + GenerateRandomString(4) + "." + FileTail;
 
     std::ofstream outFile(download_file.ToStdString(), std::ios::binary);
     if (!outFile) {
         delete DstBuf;
-        std::cerr << "Error opening file for writing." << std::endl;
+        BOOST_LOG_TRIVIAL(error) << "Error opening file for writing.";
         return false;
     }
     outFile.write(DstBuf, nWrite);
     if (!outFile) {
         delete DstBuf;
-        std::cerr << "Error writing to file." << std::endl;
+        BOOST_LOG_TRIVIAL(error) << "Error writing to file.";
         return false;
     }
 
     delete DstBuf;
     outFile.close();
-    std::cout << "Data written to file successfully." << std::endl;
+    BOOST_LOG_TRIVIAL(info) << "Data written to file successfully.";
     wxLogMessage("Makerlab Binary Write to %s", download_file.ToStdString());
 
     return true;
@@ -1572,19 +1607,19 @@ void WebViewPanel::OpenMakerlab3mf(std::string Base64Buf, std::string FileName)
 
 void WebViewPanel::SaveMakerlabStl(int SequenceID, std::string Base64Buf, std::string FileName)
 {
-   
     // Save
     wxString SavePath, SaveFile;
     bool     bRet = SaveBase64ToLocal(Base64Buf, FileName, "stl", SavePath, SaveFile);
 
-    // Response
+    // Response â€” must use window.postMessage like other homepage bridges
     json JFile;
     JFile["sequence_id"] = SequenceID;
     JFile["command"]     = "homepage_makerlab_stl_download";
     JFile["file_name"]   = FileName;
     JFile["result"]      = bRet ? "success" : "fail";
 
-    std::string strJS = JFile.dump(-1, ' ', false, json::error_handler_t::ignore);
+    wxString strJS = wxString::Format("window.postMessage(%s)",
+                                      JFile.dump(-1, ' ', false, json::error_handler_t::ignore));
 
     wxGetApp().CallAfter([this, strJS] {
         if (!m_browserML) return;
@@ -1704,30 +1739,50 @@ bool WebViewPanel::GetJumpUrl(bool login, wxString ticket, wxString targeturl, w
 
 void WebViewPanel::UpdateMakerworldLoginStatus()
 {
+    const std::uint64_t flow_id = ++m_makerworld_sso_flow_id;
+    
+//y
+#if 0
+    NetworkAgent *agent = GUI::wxGetApp().getAgent();
+    if (agent == nullptr) {
+        BOOST_LOG_TRIVIAL(error) << "MakerWorld SSO: flow=" << flow_id
+                                 << " cannot request bind ticket because NetworkAgent is unavailable";
+        m_makerworld_sso_navigation_pending = false;
+        m_makerworld_sso_redirect_completed = false;
+        return;
+    }
+    
+    BOOST_LOG_TRIVIAL(info) << "MakerWorld SSO: flow=" << flow_id << " requesting bind ticket";
+    m_makerworld_sso_redirect_completed = false;
+    std::string newticket;
+    int ret = agent->request_bind_ticket(&newticket);
+    if (ret == 0) {
+        BOOST_LOG_TRIVIAL(info) << "MakerWorld SSO: flow=" << flow_id
+                                << " bind ticket acquired; starting sign-in navigation";
+        SetMakerworldPageLoginStatus(true, newticket);
+    } else {
+        BOOST_LOG_TRIVIAL(error) << "MakerWorld SSO: flow=" << flow_id << " failed to acquire bind ticket " << KV(log_key::ret, ret);
+        m_makerworld_sso_navigation_pending = false;
+        m_makerworld_sso_redirect_completed = false;
+        wxString UrlDisconnect = MakeDisconnectUrl("online");
+        m_browserMW->LoadURL(UrlDisconnect);
+    }
+#endif
+
     //cj_5
 	std::string newticket;
 
 	SetMakerworldPageLoginStatus(true, newticket);
     return;
-    //cj_5
-    //NetworkAgent *agent = GUI::wxGetApp().getAgent();
-    //if (agent == nullptr) return;
-
-    //int ret = agent->request_bind_ticket(&newticket);
-//     int ret = 0;
-//     std::string newticket;
-//     if (ret==0)
-//         SetMakerworldPageLoginStatus(true, newticket);
-//     else {
-//         wxString UrlDisconnect = MakeDisconnectUrl("online");
-//         m_browserMW->LoadURL(UrlDisconnect);
-//     }
 }
 
 
 void WebViewPanel::SetMakerworldPageLoginStatus(bool login ,wxString ticket)
 {
     if (m_browserMW == nullptr) return;
+
+    if (!login)
+        m_makerworld_sso_redirect_completed = false;
 
     wxString mw_currenturl;
     if (m_online_LastUrl != "") {
@@ -1751,18 +1806,40 @@ void WebViewPanel::SetMakerworldPageLoginStatus(bool login ,wxString ticket)
             //std::cout << "Not Find agreeBackUrl" << std::endl;
             auto host = wxGetApp().get_model_http_url(wxGetApp().app_config->get_country_code());
 
-            wxString language_code = wxString::FromUTF8(GetStudioLanguage()).BeforeFirst('_');
+            wxString language_code = wxGetApp().current_language_code_safe().BeforeFirst('_');
 
             mw_currenturl = (boost::format("%1%%2%/studio/webview?from=qidistudio") % host % language_code.mb_str()).str();
         }
     } else {
         //std::cout << "The string does not match the pattern." << std::endl;
     }
-    BOOST_LOG_TRIVIAL(trace) << m_browserMW->GetCurrentURL();
-    if (m_browserMW->GetCurrentURL() == "about:blank" || !m_online_moddlId.empty()) {
 
+    //y85   //lp02
+    if (m_browserMW->GetCurrentURL() == "about:blank" || !m_online_moddlId.empty()) {
         MWLoad();
     }
+
+//y
+/*
+    wxString mw_jumpurl = "";
+
+    bool b = GetJumpUrl(login, ticket, mw_currenturl, mw_jumpurl);
+    if (b) {
+        m_makerworld_sso_navigation_pending = login;
+        if (login) {
+            m_makerworld_sso_navigation_started_at = std::chrono::steady_clock::now();
+            BOOST_LOG_TRIVIAL(info) << "MakerWorld SSO: flow=" << m_makerworld_sso_flow_id
+                                    << " navigating to sign-in endpoint; target="
+                                    << GetSafeWebUrlForLog(mw_currenturl);
+        }
+        m_browserMW->LoadURL(mw_jumpurl);
+        m_online_LastUrl = "";
+    } else if (login) {
+        BOOST_LOG_TRIVIAL(error) << "MakerWorld SSO: flow=" << m_makerworld_sso_flow_id
+                                 << " failed to build sign-in navigation URL";
+        m_makerworld_sso_navigation_pending = false;
+    }
+*/
 
 }
 
@@ -1783,7 +1860,7 @@ void WebViewPanel::get_4u_staffpick(int seed, int limit, std::function<void(std:
 void WebViewPanel::ShowUserPrintTask(bool bShow, bool bForce)
 {
     std::string phShow = wxGetApp().app_config->get("app", "show_print_history");
-    if (bShow && phShow == "false") bShow = false;
+    if (bShow && (phShow == "false" || IsMenuAccessDisabled("printhistory"))) bShow = false;
 
     if (bShow)
     {
@@ -1803,13 +1880,13 @@ void WebViewPanel::ShowUserPrintTask(bool bShow, bool bForce)
             int result               = agent->get_user_tasks(task_query_params, &m_TaskInfo);
 
 #if !QDT_RELEASE_TO_PUBLIC
-            // BOOST_LOG_TRIVIAL(trace) << "task_manager: get_task_list task_info=" << m_TaskInfo;
+            BOOST_LOG_TRIVIAL(trace) << "task_manager: get_task_list task_info=" << m_TaskInfo;
 #endif
 
             if (result == 0) {
                 try {
                     json j = json::parse(m_TaskInfo);
-                    // BOOST_LOG_TRIVIAL(trace) << "task_manager: get_task_list task count =" << j["hits"].size();
+                    BOOST_LOG_TRIVIAL(trace) << "task_manager: get_task_list task count =" << j["hits"].size();
 
                     auto body2 = from_u8(m_TaskInfo);
                     body2.insert(1, "\"command\": \"printhistory_task_show\", ");
@@ -1819,7 +1896,9 @@ void WebViewPanel::ShowUserPrintTask(bool bShow, bool bForce)
                     SetLeftMenuShow("printhistory", 1);
 
                     return;
-                } catch (...) {}
+                } catch (...) {
+                    BOOST_LOG_TRIVIAL(warning) << current_exception_message();
+                }
             }
             else
                 m_TaskInfo = "";
@@ -1871,10 +1950,89 @@ void WebViewPanel::update_mode()
     * Callback invoked when there is a request to load a new page (for instance
     * when the user clicks a link)
     */
+void WebViewPanel::HandleBlobDownload(wxWebView *browser, const wxString &blob_url)
+{
+    if (!browser || blob_url.empty())
+        return;
+
+    // Only accept WebKit-controlled blob: URLs; never treat arbitrary strings as script args.
+    if (!blob_url.StartsWith("blob:")) {
+        BOOST_LOG_TRIVIAL(warning) << "rejected non-blob url";
+        return;
+    }
+
+    // Escape blob URL as a JSON string literal for safe JS embedding.
+    // nlohmann::json::dump() quotes and escapes the string so it is safe as a JS argument.
+    const std::string blob_url_js = json(std::string(blob_url.ToUTF8().data())).dump();
+
+    // WKWebView rejects <a download href="blob:...">. Read the blob in-page and reuse the
+    // existing homepage_makerlab_stl_download / open_3mf_binary bridge.
+    const wxString js = wxString::Format(
+        "(function(blobUrl){"
+        "function toBase64(buffer){"
+        "var bytes=new Uint8Array(buffer),binary='',chunk=0x8000;"
+        "for(var i=0;i<bytes.length;i+=chunk)"
+        "binary+=String.fromCharCode.apply(null,bytes.subarray(i,i+chunk));"
+        "return btoa(binary);"
+        "}"
+        "function stripExt(name){return String(name||'makerlab').replace(/\\.(stl|3mf)$/i,'');}"
+        "var fileName='makerlab.stl';"
+        "try{"
+        "var anchors=document.querySelectorAll('a[download]');"
+        "for(var i=0;i<anchors.length;i++){"
+        "if(anchors[i].href===blobUrl&&anchors[i].download){fileName=anchors[i].download;break;}"
+        "}"
+        "}catch(e){}"
+        "fetch(blobUrl).then(function(r){return r.arrayBuffer();}).then(function(buf){"
+        "var lower=fileName.toLowerCase();"
+        "var is3mf=lower.indexOf('.3mf')>=0;"
+        "var msg;"
+        "if(is3mf){"
+        "msg={sequence_id:1,command:'homepage_makerlab_open_3mf_binary','3mf':toBase64(buf),'3mf_name':stripExt(fileName)};"
+        "}else{"
+        "msg={sequence_id:1,command:'homepage_makerlab_stl_download',file_data:toBase64(buf),file_name:stripExt(fileName)};"
+        "}"
+        "if(window.wx&&typeof window.wx.postMessage==='function')"
+        "window.wx.postMessage(JSON.stringify(msg));"
+        "}).catch(function(err){console.error('studio blob download failed',err);});"
+        "})(%s);",
+        wxString::FromUTF8(blob_url_js));
+
+    WebView::RunScript(browser, js);
+}
+
 void WebViewPanel::OnNavigationRequest(wxWebViewEvent& evt)
 {
-    //// BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+    //BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
     const wxString &url = evt.GetURL();
+
+    if (m_browserMW != nullptr && evt.GetId() == m_browserMW->GetId() &&
+        m_makerworld_sso_navigation_pending) {
+        BOOST_LOG_TRIVIAL(info) << "MakerWorld SSO: flow=" << m_makerworld_sso_flow_id
+                                << " navigation requested; page=" << GetSafeWebUrlForLog(url);
+    } else if (m_browserMW != nullptr && evt.GetId() == m_browserMW->GetId() &&
+               m_makerworld_sso_redirect_completed && IsMakerWorldAuthenticationPage(url)) {
+        BOOST_LOG_TRIVIAL(warning) << "MakerWorld SSO: flow=" << m_makerworld_sso_flow_id
+                                   << " navigated to an authentication page after SSO redirect; "
+                                      "the MakerWorld session may not be persisted, page="
+                                   << GetSafeWebUrlForLog(url);
+        m_makerworld_sso_redirect_completed = false;
+    }
+
+#ifdef __WXOSX__
+    // MakerLab STL download uses blob: object URLs. WebView2 on Windows handles this as a
+    // file download; WKWebView treats it as navigation and fails with "Frame load interrupted".
+    if (url.StartsWith("blob:")) {
+        const bool is_ml = m_browserML && evt.GetId() == m_browserML->GetId();
+        const bool is_mw = m_browserMW && evt.GetId() == m_browserMW->GetId();
+        if (is_ml || is_mw) {
+            evt.Veto();
+            HandleBlobDownload(is_ml ? m_browserML : m_browserMW, url);
+            return;
+        }
+    }
+#endif
+
     if (url.StartsWith("File://") || url.StartsWith("file://")) {
         if (!url.Contains("/web/homepage3/")) {
             auto file = wxURL::Unescape(wxURL(url).GetPath());
@@ -1924,8 +2082,11 @@ void WebViewPanel::OnNavigationRequest(wxWebViewEvent& evt)
         m_info->Dismiss();
     }
 
+    const wxString log_url = (m_browserMW != nullptr && evt.GetId() == m_browserMW->GetId())
+        ? wxString::FromUTF8(GetSafeWebUrlForLog(evt.GetURL()))
+        : evt.GetURL();
     if (wxGetApp().get_mode() == comDevelop)
-        wxLogMessage("%s", "Navigation request to '" + evt.GetURL() + "' (target='" +
+        wxLogMessage("%s", "Navigation request to '" + log_url + "' (target='" +
             evt.GetTarget() + "')");
 
     //If we don't want to handle navigation then veto the event and navigation
@@ -1946,9 +2107,13 @@ void WebViewPanel::OnNavigationRequest(wxWebViewEvent& evt)
     */
 void WebViewPanel::OnNavigationComplete(wxWebViewEvent& evt)
 {
-    if (m_browserMW!=nullptr && evt.GetId() == m_browserMW->GetId() && m_contentname!="login")
+    if (m_browserMW!=nullptr && evt.GetId() == m_browserMW->GetId())
     {
         wxString current_url = m_browserMW->GetCurrentURL();
+        if (m_makerworld_sso_navigation_pending) {
+            BOOST_LOG_TRIVIAL(info) << "MakerWorld SSO: flow=" << m_makerworld_sso_flow_id
+                                    << " navigation completed; page=" << GetSafeWebUrlForLog(current_url);
+        }
         std::string TmpNowUrl = current_url.ToStdString();
         std::string mwHost    = wxGetApp().get_model_http_url(wxGetApp().app_config->get_country_code());
         if (TmpNowUrl.find(mwHost) != std::string::npos) m_onlinefirst = true;
@@ -1977,7 +2142,6 @@ void WebViewPanel::OnNavigationComplete(wxWebViewEvent& evt)
         }
 
         UpdateOnlineToolbarState();
-			
     }
 
     if (m_browserML != nullptr && evt.GetId() == m_browserML->GetId())
@@ -1993,8 +2157,9 @@ void WebViewPanel::OnNavigationComplete(wxWebViewEvent& evt)
         }
     }
 
-    if (m_browser != nullptr && evt.GetId() == m_browser->GetId()) 
-    { 
+    if (m_browser != nullptr && evt.GetId() == m_browser->GetId())
+    {
+        //lp02
         SwitchWebContent(m_contentname);
         if (wxGetApp().app_config->get("staff_pick_switch") == "true")
             SendQidiModelList(true);
@@ -2005,9 +2170,12 @@ void WebViewPanel::OnNavigationComplete(wxWebViewEvent& evt)
 
     //m_browser->Show();
     Layout();
-    //// BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+    //BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+    const wxString completed_log_url = (m_browserMW != nullptr && evt.GetId() == m_browserMW->GetId())
+        ? wxString::FromUTF8(GetSafeWebUrlForLog(evt.GetURL()))
+        : evt.GetURL();
     if (wxGetApp().get_mode() == comDevelop)
-        wxLogMessage("%s", "Navigation complete; url='" + evt.GetURL() + "'");
+        wxLogMessage("%s", "Navigation complete; url='" + completed_log_url + "'");
     UpdateState();
     ShowNetpluginTip();
 }
@@ -2017,26 +2185,44 @@ void WebViewPanel::OnNavigationComplete(wxWebViewEvent& evt)
     */
 void WebViewPanel::OnDocumentLoaded(wxWebViewEvent& evt)
 {
-    // BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetTarget().ToUTF8().data();
     wxString wurl = evt.GetURL();
     // Only notify if the document is the main frame, not a subframe
-    if (m_browser!=nullptr && evt.GetId() == m_browser->GetId()) {
+    if (m_browserMW != nullptr && evt.GetId() == m_browserMW->GetId()) {
+        if (m_makerworld_sso_navigation_pending) {
+            const wxString current_url = m_browserMW->GetCurrentURL();
+            if (IsMakerWorldSignInUrl(current_url)) {
+                BOOST_LOG_TRIVIAL(error) << "MakerWorld SSO: flow=" << m_makerworld_sso_flow_id
+                                         << " sign-in endpoint loaded without redirect; authentication unverified";
+            } else {
+                BOOST_LOG_TRIVIAL(info) << "MakerWorld SSO: flow=" << m_makerworld_sso_flow_id
+                                        << " sign-in redirect completed; final_page="
+                                        << GetSafeWebUrlForLog(current_url);
+                m_makerworld_sso_redirect_completed = true;
+            }
+            m_makerworld_sso_navigation_pending = false;
+        }
+    } else if (m_browser != nullptr && evt.GetId() == m_browser->GetId()) {
+        wxString name = GetName();
+        perf_mark((name.IsEmpty() ? std::string("WebView") : name.ToStdString()) + " loaded");
         if (wxGetApp().get_mode() == comDevelop) wxLogMessage("%s", "Document loaded; url='" + evt.GetURL() + "'");
-    }
-    else if (m_browserLeft!=nullptr && evt.GetId() == m_browserLeft->GetId())
-    {
+    } else if (m_browserLeft != nullptr && evt.GetId() == m_browserLeft->GetId()) {
         m_leftfirst = true;
-    }
-    else if (m_browserMW != nullptr && evt.GetId() == m_browserMW->GetId()) {
-
     }
 
     UpdateState();
 }
 
+void WebViewPanel::mark_home_shell_painted()
+{
+    if (m_home_shell_painted)
+        return;
+    m_home_shell_painted = true;
+    perf_mark("startup.webview.home.shell_painted");
+}
+
 void WebViewPanel::OnTitleChanged(wxWebViewEvent &evt)
 {
-    // BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetString().ToUTF8().data();
+    BOOST_LOG_TRIVIAL(trace) << evt.GetString().ToUTF8().data();
     // wxGetApp().CallAfter([this] { SendRecentList(); });
 }
 
@@ -2045,7 +2231,7 @@ void WebViewPanel::OnTitleChanged(wxWebViewEvent &evt)
     */
 void WebViewPanel::OnNewWindow(wxWebViewEvent& evt)
 {
-    //// BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+    //BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
     wxString flag = " (other)";
 
     if (evt.GetNavigationAction() == wxWEBVIEW_NAV_ACTION_USER)
@@ -2053,31 +2239,135 @@ void WebViewPanel::OnNewWindow(wxWebViewEvent& evt)
         flag = " (user)";
     }
 
+    const wxString url = evt.GetURL();
+    wxString scheme_url = url;
+    scheme_url.Trim(false);
+    const wxString lower = scheme_url.Lower();
+    const bool is_web = lower.StartsWith("http://") || lower.StartsWith("https://");
+
+    // An injected page can window.open("file:///..."). Passing that to the system
+    // shell runs the target through its file association, so only web URLs leave
+    // this process. Veto the rest so WebView does not open them either.
+    if (!is_web) {
+        evt.Veto();
+        if (wxGetApp().get_mode() == comDevelop)
+            wxLogMessage("New window blocked; non-http target");
+        BOOST_LOG_TRIVIAL(warning) << "OnNewWindow: blocked a non-http target";
+        UpdateState();
+        return;
+    }
+
     if (wxGetApp().get_mode() == comDevelop)
-        wxLogMessage("%s", "New window; url='" + evt.GetURL() + "'" + flag);
+        wxLogMessage("%s", "New window; url='" + url + "'" + flag);
 
     //If we handle new window events then just load them in local browser
     if (m_tools_handle_new_window->IsChecked())
     {
-        wxLaunchDefaultBrowser(evt.GetURL());
+        evt.Veto();
+        wxLaunchDefaultBrowser(url);
     }
 
     UpdateState();
 }
 
+bool WebViewPanel::ResolveWebRequestSource(wxWebViewEvent& evt, WebRequestSource& source)
+{
+    const int id = evt.GetId();
+
+    const bool is_local =
+        (m_browser     && id == m_browser->GetId())     ||
+        (m_browserLeft && id == m_browserLeft->GetId()) ||
+        (m_browserWiki && id == m_browserWiki->GetId());
+
+    const bool is_makerlab   = (m_browserML && id == m_browserML->GetId());
+    const bool is_makerworld = (m_browserMW && id == m_browserMW->GetId());
+    const bool is_print_history = (m_browserPH && id == m_browserPH->GetId());
+
+    WebViewKind kind = WebViewKind::Unknown;
+    wxWebView *browser = nullptr;
+    const char *source_name = "unknown";
+    if (m_browser && id == m_browser->GetId())
+        browser = m_browser;
+    else if (m_browserLeft && id == m_browserLeft->GetId())
+        browser = m_browserLeft;
+    else if (m_browserWiki && id == m_browserWiki->GetId())
+        browser = m_browserWiki;
+
+    if (is_local) {
+        kind        = WebViewKind::Internal;
+        source_name = "internal";
+    } else if (is_makerlab) {
+        kind        = WebViewKind::MakerLab;
+        browser     = m_browserML;
+        source_name = "makerlab";
+    } else if (is_makerworld) {
+        kind        = WebViewKind::MakerWorld;
+        browser     = m_browserMW;
+        source_name = "makerworld";
+    } else if (is_print_history) {
+        kind        = WebViewKind::PrintHistory;
+        browser     = m_browserPH;
+        source_name = "print_history";
+    }
+
+    const auto resolved_source = WebViewSecurity::SourceForWebViewKind(kind);
+    if (!resolved_source) {
+        BOOST_LOG_TRIVIAL(warning) << "OnScriptMessage: blocked command from unknown webview";
+        return false;
+    }
+    source = *resolved_source;
+    if (!browser)
+        return false;
+
+    // Script-message events expose the main document URL. WebView2 delivers them only for
+    // that document; the macOS WKWebView backend does not include frameInfo, so a cross-origin
+    // iframe cannot be distinguished here without a wxWidgets backend check.
+    wxString page_url = evt.GetURL();
+    if (page_url.empty())
+        page_url = browser->GetCurrentURL();
+    const std::string resources = resources_dir();
+    if (source != WebRequestSource::Internal &&
+        WebViewSecurity::IsLocalDisconnectPage(page_url, resources)) {
+        source = WebRequestSource::DisconnectPage;
+        return true;
+    }
+    if (source == WebRequestSource::Internal) {
+        if (WebViewSecurity::IsResourcesFileUrl(page_url, resources))
+            return true;
+        BOOST_LOG_TRIVIAL(warning) << "OnScriptMessage: blocked internal command from a non-resource page"
+                                   << " page=" << GetSafeWebUrlForLog(page_url);
+        return false;
+    }
+
+    const wxString trusted_base =
+        wxString::FromUTF8(wxGetApp().get_model_http_url(wxGetApp().app_config->get_country_code()));
+    if (WebViewSecurity::IsTrustedHttpsOrigin(page_url, trusted_base))
+        return true;
+
+    BOOST_LOG_TRIVIAL(warning) << "OnScriptMessage: blocked command from untrusted origin"
+                               << " src=" << source_name
+                               << " page=" << GetSafeWebUrlForLog(page_url);
+    return false;
+}
+
 void WebViewPanel::OnScriptMessage(wxWebViewEvent& evt)
 {
-     //BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetString().ToUTF8().data();
+    WebRequestSource source = WebRequestSource::Internal;
+    //y87
+    // if (!ResolveWebRequestSource(evt, source))
+    //     return;
+
     // update login status
     if (m_LoginUpdateTimer == nullptr) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " Create Timer";
+        BOOST_LOG_TRIVIAL(info) << "Create Timer";
         m_LoginUpdateTimer = new wxTimer(this, LOGIN_INFO_UPDATE_TIMER_ID);
         m_LoginUpdateTimer->Start(2000);
     }
 
     if (wxGetApp().get_mode() == comDevelop)
         wxLogMessage("Script message received; value = %s, handler = %s", evt.GetString(), evt.GetMessageHandler());
-    std::string response = wxGetApp().handle_web_request(evt.GetString().ToUTF8().data());
+
+    std::string response = wxGetApp().handle_web_request(evt.GetString().ToUTF8().data(), source);
     if (response.empty()) return;
 
     /* remove \n in response string */
@@ -2165,7 +2455,7 @@ void WebViewPanel::RunScript(const wxString& javascript)
     WebView::RunScript(m_browser, javascript);
 }
 
-void WebViewPanel::RunScriptLeft(const wxString &javascript)
+void WebViewPanel::RunScriptLeft(const wxString &javascript, bool force_execute)
 {
     // Remember the script we run in any case, so the next time the user opens
     // the "Run Script" dialog box, it is shown there for convenient updating.
@@ -2173,7 +2463,7 @@ void WebViewPanel::RunScriptLeft(const wxString &javascript)
 
     if (!m_browserLeft) return;
 
-    WebView::RunScript(m_browserLeft, javascript);
+    WebView::RunScript(m_browserLeft, javascript, force_execute);
 }
 
 
@@ -2307,7 +2597,6 @@ void WebViewPanel::OnSelectAll(wxCommandEvent& WXUNUSED(evt))
     */
 void WebViewPanel::OnError(wxWebViewEvent& evt)
 {
-    //BOOST_LOG_TRIVIAL(info) << "HomePage OnError, Url = " << evt.GetURL() << " , Message: "<<evt.GetString();
 
 #define WX_ERROR_CASE(type) \
     case type: \
@@ -2327,11 +2616,22 @@ void WebViewPanel::OnError(wxWebViewEvent& evt)
         WX_ERROR_CASE(wxWEBVIEW_NAV_ERR_OTHER);
     }
 
-    // BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": [" << category << "] " << evt.GetString().ToUTF8().data();
+    BOOST_LOG_TRIVIAL(warning) << "WebViewPanel got error: " << "[" << category << "] " << evt.GetString().ToUTF8().data();
+
+    if (m_browserMW != nullptr && evt.GetId() == m_browserMW->GetId() &&
+        m_makerworld_sso_navigation_pending) {
+        BOOST_LOG_TRIVIAL(error) << "MakerWorld SSO: flow=" << m_makerworld_sso_flow_id
+                                 << " sign-in navigation failed, category=" << category
+                                 << ", page=" << GetSafeWebUrlForLog(evt.GetURL());
+        m_makerworld_sso_navigation_pending = false;
+    }
 
     if (wxGetApp().get_mode() == comDevelop)
     {
-        wxLogMessage("%s", "Error; url='" + evt.GetURL() + "', error='" + category + " (" + evt.GetString() + ")'");
+        const wxString error_log_url = (m_browserMW != nullptr && evt.GetId() == m_browserMW->GetId())
+            ? wxString::FromUTF8(GetSafeWebUrlForLog(evt.GetURL()))
+            : evt.GetURL();
+        wxLogMessage("%s", "Error; url='" + error_log_url + "', error='" + category + " (" + evt.GetString() + ")'");
 
         // Show the info bar with an error
     }
@@ -2395,10 +2695,14 @@ void WebViewPanel::OpenMakerworldSearchPage(std::string KeyWord)
     //cj_5
 	wxString mw_jumpurl = "";
     wxString language_code = wxString::FromUTF8(GetStudioLanguage()).BeforeFirst('_');
+    //dk13
+    std::string maker_host = QIDIMakerUrlBuilder::getInstance().get_maker_host();
+    wxString web_host = wxString::FromUTF8(maker_host.substr(0, maker_host.find('/', maker_host.find("://") + 3)));
+    wxString lang_seg = web_host.Contains(".cn") ? "zh" : "en";
     mw_jumpurl = wxString::Format(
-        "https://www.qidimaker.com/en/studio/models?_lang=%s&keyword=%s&from_library=true",
+        "%s/%s/studio/models?_lang=%s&keyword=%s&from_library=true",web_host,lang_seg,
         language_code,
-        wxString(KeyWord)
+        wxString::FromUTF8(UrlEncode(KeyWord))
     );
     // mw_jumpurl = wxString::Format(
     //     "https://api-test.qidi3dprinter.com/en/studio/models?_lang=%s&keyword=%s&from_library=true",
@@ -2415,13 +2719,14 @@ void WebViewPanel::OpenMakerworldSearchPage(std::string KeyWord)
 /*
     if (KeyWord.empty()) return;
 
+    if (IsMenuAccessDisabled("online")) {
+        BOOST_LOG_TRIVIAL(info) << "makerworld search blocked by minors decision";
+        return;
+    }
+
     auto host = wxGetApp().get_model_http_url(wxGetApp().app_config->get_country_code());
 
-    wxString language_code = wxString::FromUTF8(GetStudioLanguage()).BeforeFirst('_');
-
-
-    //m_online_LastUrl = (boost::format("%1%%2%/studio/webview/search?keyword=%3%&from=qidistudio") % host % language_code.mb_str() % UrlEncode(KeyWord)).str();
-    //SwitchLeftMenu("online");
+    wxString language_code = wxGetApp().current_language_code_safe().BeforeFirst('_');
 
     m_online_LastUrl = (boost::format("%1%%2%/studio/webview/search?from=qidistudio&keyword=%3%&from_studio_home=true") % host % language_code.mb_str() % UrlEncode(KeyWord)).str();
     SwitchWebContent("online");
@@ -2431,28 +2736,28 @@ void WebViewPanel::OpenMakerworldSearchPage(std::string KeyWord)
 
 void WebViewPanel::SetMakerworldModelID(std::string ModelID)
 {
-    // cj_5: QIDI Maker detail page URL
-    m_online_moddlId = ModelID;
+//y
+#if 0
+    auto host = wxGetApp().get_model_http_url(wxGetApp().app_config->get_country_code());
 
-    //m_browserMW->RunScript(script);
-    return;
-
-    std::string host = "https://www.qidimaker.com";
-    // std::string host = "https://api-test.qidi3dprinter.com";
-
-    wxString language_code = wxString::FromUTF8(GetStudioLanguage()).BeforeFirst('_');
+    wxString language_code = wxGetApp().current_language_code_safe().BeforeFirst('_');
 
     if (ModelID != "")
-        m_online_LastUrl = (boost::format("%1%/%2%/models/%3%?from=qidistudio") % host % language_code.mb_str() % ModelID).str();
+        m_online_LastUrl = (boost::format("%1%%2%/studio/webview?modelid=%3%&from=qidistudio") % host % language_code.mb_str() % ModelID).str();
     else
-        m_online_LastUrl = (boost::format("%1%/%2%/explore?from=qidistudio") % host % language_code.mb_str()).str();
+        m_online_LastUrl = (boost::format("%1%%2%/studio/webview?from=qidistudio") % host % language_code.mb_str()).str();
+#endif
+    // cj_5: QIDI Maker detail page URL
+    m_online_moddlId = ModelID;
+    return;
+
 }
 
 void WebViewPanel::SetPrintHistoryTaskID(int TaskID)
 {
     auto host = wxGetApp().get_model_http_url(wxGetApp().app_config->get_country_code());
 
-    wxString language_code = wxString::FromUTF8(GetStudioLanguage()).BeforeFirst('_');
+    wxString language_code = wxGetApp().current_language_code_safe().BeforeFirst('_');
 
     if (TaskID != 0)
         m_print_history_LastUrl = (boost::format("%1%%2%/studio/print-history/%3%?from=qidistudio") % host % language_code.mb_str() % TaskID).str();
@@ -2462,13 +2767,17 @@ void WebViewPanel::SetPrintHistoryTaskID(int TaskID)
 
 void WebViewPanel::SwitchWebContent(std::string modelname, int refresh)
 {
-    // Dismiss login overlay when switching to any non-login page
-    if (modelname != "login" && m_is_login_showing) {
-        HideLoginOverlay();
+    if (IsMenuAccessDisabled(modelname)) {
+        if (modelname != "home") {
+            BOOST_LOG_TRIVIAL(info) << "homepage menu blocked by minors decision: " << modelname;
+            return;
+        }
+        // Library is hidden for this account, land on Recent instead.
+        modelname = "recent";
+        SwitchLeftMenu(modelname);
     }
-    if (modelname != "login") {
-        m_contentname = modelname;
-    }
+
+    m_contentname = modelname;
 
     bool show_online_toolbar = false;
     CheckMenuNewTag();
@@ -2480,32 +2789,32 @@ void WebViewPanel::SwitchWebContent(std::string modelname, int refresh)
         std::string strRegion = wxGetApp().app_config->get_country_code();
         wxString    MakerSupplyUrl;
         if (strRegion == "CN")
-            MakerSupplyUrl = "https://qiditech.tmall.com/category-1761686934.htm?from=qidistudio";
+            MakerSupplyUrl = "https://mall.jd.com/";
         else
-            MakerSupplyUrl = "https://store.qiditech.com/collections/makers-supply?from=qidistudio";
+            MakerSupplyUrl = "https://qidi3d.com/";
 
-            wxLaunchDefaultBrowser(MakerSupplyUrl);
-        }
-        else if (modelname.compare("makerlab") == 0)
+        wxLaunchDefaultBrowser(MakerSupplyUrl);
+    }
+    else if (modelname.compare("makerlab") == 0)
+    {
+        wxString FinalUrl;
+
+        if (!m_MakerLabFirst)
         {
-            wxString FinalUrl;
+            UpdateMakerlabStatus();
+        }
+        else {
+            if (m_MakerLab_LastUrl != "") m_browserML->LoadURL(m_MakerLab_LastUrl);
+        }
 
-            if (!m_MakerLabFirst)
-            {
-                UpdateMakerlabStatus();
-            }
-            else {
-                if (m_MakerLab_LastUrl != "") m_browserML->LoadURL(m_MakerLab_LastUrl);        
-            }
+        m_MakerLabFirst = true;
+        m_MakerLab_LastUrl = "";
 
-            m_MakerLabFirst = true;
-            m_MakerLab_LastUrl = "";
-    
-            SetWebviewShow("makerlab", true);
-            SetWebviewShow("online", false);
-            SetWebviewShow("right", false);
-            SetWebviewShow("printhistory", false);
-            SetWebviewShow("wiki", false);
+        SetWebviewShow("makerlab", true);
+        SetWebviewShow("online", false);
+        SetWebviewShow("right", false);
+        SetWebviewShow("printhistory", false);
+        SetWebviewShow("wiki", false);
 
         // conf save
         wxGetApp().app_config->set_str("homepage", "makerlab_clicked", "1");
@@ -2524,7 +2833,7 @@ void WebViewPanel::SwitchWebContent(std::string modelname, int refresh)
         } else {
             if (m_online_LastUrl != "") {
                 m_browserMW->LoadURL(m_online_LastUrl);
-                // BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": LoadURL " << m_online_LastUrl.ToStdString();
+                BOOST_LOG_TRIVIAL(trace) << "LoadURL " << m_online_LastUrl;
                 m_online_LastUrl = "";
             } else {
                 std::string TmpNowUrl = m_browserMW->GetCurrentURL().ToStdString();
@@ -2538,7 +2847,7 @@ void WebViewPanel::SwitchWebContent(std::string modelname, int refresh)
                 std::regex pattern("&keyword=[^&]*");
                 TmpNowUrl = std::regex_replace(TmpNowUrl, pattern, "");
                 if(TmpNowUrl != m_browserMW->GetCurrentURL().ToStdString()) {
-                    m_browserMW->LoadURL(TmpNowUrl); 
+                    m_browserMW->LoadURL(TmpNowUrl);
                 }
             }
         }
@@ -2648,33 +2957,6 @@ void WebViewPanel::SwitchWebContent(std::string modelname, int refresh)
         SetWebviewShow("right", true);
         SetWebviewShow("makerlab", false);
         SetWebviewShow("wiki", false);
-
-    }
-    //cj_1 login overlay: overlays the current content without destroying it
-    else if (modelname.compare("login") == 0) {
-        if (!m_browserLogin) return;
-
-        // m_pre_login_contentname was already saved by ShowLoginOverlay()
-        m_is_login_showing = true;
-
-        wxString regionStr = "";
-        std::string region = wxGetApp().app_config->get("region");
-        if (region == "China") {
-            regionStr = "CN";
-        } else {
-            regionStr = "Other";
-        }
-        wxString htmlUrl = wxString::Format("file:///%s/web/homepage3/login.html?lang=%s&region=%s",
-                                            from_u8(resources_dir()), GetStudioLanguage(), regionStr);
-
-        m_browserLogin->LoadURL(htmlUrl);
-        SetWebviewShow("login", true);
-
-        m_browserLogin->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED,
-                             &WebViewPanel::onLoginHandle, this, m_browserLogin->GetId());
-        GetSizer()->Layout();
-        return;
-        
     }
 
     SetOnlineToolbarVisible(show_online_toolbar);
@@ -2684,6 +2966,14 @@ void WebViewPanel::SwitchWebContent(std::string modelname, int refresh)
 void WebViewPanel::SwitchLeftMenu(std::string strMenu)
 {
     if (!m_browserLeft) return;
+
+    if (IsMenuAccessDisabled(strMenu)) {
+        if (strMenu != "home") {
+            BOOST_LOG_TRIVIAL(info) << "homepage menu blocked by minors decision: " << strMenu;
+            return;
+        }
+        strMenu = "recent";
+    }
 
     json m_Res           = json::object();
     m_Res["command"]     = "homepage_leftmenu_clicked";
@@ -2736,6 +3026,8 @@ void WebViewPanel::SetLeftMenuShow(std::string menuname, int show)
 {
     if (!m_browserLeft) return;
 
+    if (show && IsMenuAccessDisabled(menuname)) show = 0;
+
     json m_Res           = json::object();
     m_Res["command"]     = "homepage_leftmenu_show";
     m_Res["sequence_id"] = "10001";
@@ -2745,6 +3037,71 @@ void WebViewPanel::SetLeftMenuShow(std::string menuname, int show)
     wxString strJS = wxString::Format("HandleStudio(%s)", m_Res.dump(-1, ' ', true));
     WebView::RunScript(m_browserLeft, strJS);
     WebView::RunScript(m_browser, strJS);
+}
+
+bool WebViewPanel::IsMenuAccessDisabled(const std::string &menu) const
+{
+    // Account restrictions from the minors decisions; "search" is the MakerWorld search page,
+    // "printhistory" is the MakerWorld print-history page.
+    if (menu == "home" || menu == "online" || menu == "search" || menu == "printhistory")
+        return wxGetApp().is_maker_world_access_disabled();
+    if (menu == "makerlab")
+        return wxGetApp().is_maker_lab_access_disabled();
+    if (menu == "makersupply")
+        return wxGetApp().is_maker_supply_access_disabled();
+    return false;
+}
+
+void WebViewPanel::RefreshMenuAccess()
+{
+    const bool online_disabled   = IsMenuAccessDisabled("online");
+    const bool makerlab_disabled = IsMenuAccessDisabled("makerlab");
+    const bool printhistory_disabled = IsMenuAccessDisabled("printhistory");
+    BOOST_LOG_TRIVIAL(info) << "homepage menu access: maker_world_disabled=" << online_disabled
+                            << " maker_lab_disabled=" << makerlab_disabled
+                            << " maker_supply_disabled=" << IsMenuAccessDisabled("makersupply");
+
+    // Both are visible by default in left.html, so a reloaded left page needs them pushed again.
+    SetLeftMenuShow("home", IsMenuAccessDisabled("home") ? 0 : 1);
+    SetLeftMenuShow("makersupply", IsMenuAccessDisabled("makersupply") ? 0 : 1);
+
+    if (online_disabled) {
+        SetLeftMenuShow("online", 0);
+        m_online_type.Clear();
+    } else if (m_online_access_disabled && wxGetApp().has_model_mall() &&
+               wxGetApp().app_config->get("staff_pick_switch") == "true") {
+        //lp02
+        SendQidiModelList(true);
+    }
+
+    if (makerlab_disabled) {
+        SetLeftMenuShow("makerlab", 0);
+        m_makerlab_loaded = false;
+    } else if (m_makerlab_access_disabled) {
+        SendMakerlabList();
+    }
+
+    if (printhistory_disabled)
+        ShowUserPrintTask(false);
+    else if (m_printhistory_access_disabled)
+        ShowUserPrintTask(true, true);
+
+    m_online_access_disabled   = online_disabled;
+    m_makerlab_access_disabled = makerlab_disabled;
+    m_printhistory_access_disabled = printhistory_disabled;
+
+    json m_Res                 = json::object();
+    m_Res["command"]           = "homepage_access_restrict";
+    m_Res["sequence_id"]       = "10001";
+    m_Res["online_disabled"]   = online_disabled ? 1 : 0;
+    m_Res["makerlab_disabled"] = makerlab_disabled ? 1 : 0;
+
+    wxString strJS = wxString::Format("window.postMessage(%s)", m_Res.dump(-1, ' ', false, json::error_handler_t::ignore));
+    RunScript(strJS);
+
+    // SwitchLeftMenu() falls back to Recent when Library itself is restricted.
+    if (IsMenuAccessDisabled(m_contentname))
+        SwitchLeftMenu("home");
 }
 
 void WebViewPanel::SetLeftMenuWidth(int nWidth) {
@@ -2768,8 +3125,6 @@ void WebViewPanel::SetWebviewShow(wxString name, bool show)
         TmpWeb = m_browserML;
     else if (name == "wiki")
         TmpWeb = m_browserWiki;
-    else if (name == "login")
-        TmpWeb = m_browserLogin;
 
     if (TmpWeb != nullptr) {
         if (show)

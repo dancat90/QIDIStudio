@@ -1,7 +1,7 @@
 #include "WxFontUtils.hpp"
 #include <boost/assign.hpp>
-#include <boost/log/trivial.hpp>
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/Log.hpp"
 
 #if defined(__APPLE__)
 #include <CoreText/CTFont.h>
@@ -356,7 +356,7 @@ void WxFontUtils::get_suitable_font_size(int height,
         return;
     }
 
-    // ¸´ÖÆÒ»·İ×ÖÌåÓÃÓÚ²âÊÔ
+    // å¤åˆ¶ä¸€ä»½å­—ä½“ç”¨äºæµ‹è¯•
     wxFont testFont = dc.GetFont();
     int low = minSize;
     int high = maxSize;
@@ -365,11 +365,11 @@ void WxFontUtils::get_suitable_font_size(int height,
     while (low <= high) {
         int mid = low + (high - low) / 2;
         if (sIsFontFitting(dc, content, testFont, mid, boxSize)) {
-            // Èç¹ûÕâ¸ö×ÖºÅÄÜ·ÅÏÂ£¬¼ÇÏÂÀ´£¬²¢³¢ÊÔ¸ü´óµÄ×ÖºÅ
+            // å¦‚æœè¿™ä¸ªå­—å·èƒ½æ”¾ä¸‹ï¼Œè®°ä¸‹æ¥ï¼Œå¹¶å°è¯•æ›´å¤§çš„å­—å·
             bestSize = mid;
             low = mid + 1;
         } else {
-            // Èç¹û·Å²»ÏÂ£¬³¢ÊÔ¸üĞ¡µÄ×ÖºÅ
+            // å¦‚æœæ”¾ä¸ä¸‹ï¼Œå°è¯•æ›´å°çš„å­—å·
             high = mid - 1;
         }
     }

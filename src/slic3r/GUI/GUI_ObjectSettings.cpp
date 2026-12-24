@@ -240,8 +240,12 @@ bool ObjectSettings::update_settings_list()
                 return false;
             plate_configs.emplace(ppl.get_plate(plate_id), &cfg);
             parent_object = object;
-            const int vol_idx = objects_model->GetVolumeIdByItem(item);
+            // The object tree hides cut connectors, so GetVolumeIdByItem() returns a UI-local index that
+            // skips them. Translate it back to the real index inside ModelObject::volumes
+            const int vol_idx = objects_model->get_real_volume_index_in_3d(obj_idx, objects_model->GetVolumeIdByItem(item));
             assert(vol_idx >= 0);
+            if (vol_idx < 0 || vol_idx >= int(object->volumes.size()))
+                continue;
             auto volume = object->volumes[vol_idx];
             object_configs.emplace(volume, &volume->config);
         }
@@ -340,7 +344,7 @@ void ObjectSettings::update_config_values(ModelConfig* config)
     auto load_config = [this, config, &main_config]()
     {
         /* Additional check for overrided options.
-         * There is a case, when some options should to be added, 
+         * There is a case, when some options should to be added,
          * to avoid check loop in the next configuration update
          */
         bool is_added = add_missed_options(config, main_config);

@@ -18,8 +18,10 @@ static constexpr int kHmsSepWidth      = 698;   // separator width (DIP)
 HMSIndicatorButton::HMSIndicatorButton(wxWindow* parent)
     : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(38, 24))
 {
-    //cj_5 Match title bar: dark (45,45,49) / light (245,245,248).
-    SetBackgroundColour(wxGetApp().dark_mode() ? wxColour(45, 45, 49) : wxColour(245, 245, 248));
+    //lp02
+    // //cj_5 Match title bar: dark (45,45,49) / light (245,245,248).
+    // SetBackgroundColour(wxGetApp().dark_mode() ? wxColour(45, 45, 49) : wxColour(245, 245, 248));
+    SetBackgroundColour(StateColor::themed_surface_f8(wxGetApp().dark_mode()));
     SetCursor(wxCURSOR_HAND);
 
     m_img_default = create_scaled_bitmap("notification_default", this, 20);

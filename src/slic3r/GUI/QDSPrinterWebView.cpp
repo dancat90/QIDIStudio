@@ -31,6 +31,8 @@
 #include "../Utils/PrintHost.hpp"
 
 #include <string>
+//dk14
+#include <initializer_list>
 #include <vector>
 #include <algorithm>
 #include <set>
@@ -75,6 +77,10 @@
 #include "../QIDI/QIDINetwork.hpp"
 #include "../QIDI/P2PManager.hpp"
 #endif
+
+//y86
+#include "DeviceCore/QDSMachineBridge.hpp"
+#include "DeviceCore/DevManager.h"
 
 #include "../QIDI/QIDIDeviceApi.hpp"
 #include "../QIDI/QIDIFileManager.hpp"
@@ -408,6 +414,7 @@ bool QDSPrinterWebView::LoadNetUrlOnly(wxString& url, wxString& ip)
 //cj_5
 void QDSPrinterWebView::TransitionToDisconnected(const DisconnectTransitionOptions& options)
 {
+    clearPendingCommands();
     if (options.clear_button_selection) {
         cancelAllDevButtonSelect();
     }
@@ -425,7 +432,6 @@ void QDSPrinterWebView::TransitionToDisconnected(const DisconnectTransitionOptio
     if (options.clear_persisted_selection) {
         wxGetApp().app_config->set("last_selected_machine", "");
         wxGetApp().app_config->set_bool("last_sel_machine_is_net", false);
-        wxGetApp().app_config->set("machine_list_net", "0");
     }
     if (options.blank_browser && m_browser) {
         WebView::LoadUrl(m_browser, "about:blank");
@@ -461,9 +467,7 @@ void QDSPrinterWebView::TransitionToLocalDevice(const std::string& device_id, De
         stopCloudStatusStream();
     }
 
-    //y83
-    if (P2PManager::instance().isConnected())
-        P2PManager::instance().disconnect();
+    P2PManager::instance().disconnect();
 #endif
 
     cancelAllDevButtonSelect();
@@ -477,6 +481,7 @@ void QDSPrinterWebView::TransitionToLocalDevice(const std::string& device_id, De
             expert_mode = mode_it->second;
         }
     }
+    clearPendingCommands();
     m_cur_deviceId = device_id;
 
     //cj_5
@@ -514,7 +519,6 @@ void QDSPrinterWebView::TransitionToLocalDevice(const std::string& device_id, De
     }
 
     SetConnectionPhase(MonitorConnectionPhase::LocalPrinter);
-    wxGetApp().app_config->set("machine_list_net", "0");
     wxGetApp().app_config->set("last_selected_machine", into_u8(machine_button->getIPLabel()));
     wxGetApp().app_config->set_bool("last_sel_machine_is_net", false);
     wxGetApp().plater()->update_machine_sync_status();
@@ -548,25 +552,31 @@ void QDSPrinterWebView::TransitionToCloudDevice(const NetDevice& device, DeviceB
     // y84
     stopCloudStatusStream();
     startMqttDeviceStream(device.serial_number);
-
-    dev->active_p2p = false;
-    std::string user_id_ = wxGetApp().app_config->get("preset_folder");
-    std::string target = "Bearer ";
-    std::string t_user_token = wxGetApp().app_config->get("user_token");
-    size_t pos = t_user_token.find(target);
-    if (pos != std::string::npos) {
-        t_user_token.erase(pos, target.length());
+    //dk13 
+    //When switching to cloud connection, disconnect the local WebSocket and clear the flag
+    if (dev && dev->is_local_transitioned.load()) {
+        m_device_manager->stopDeviceConnection(device.serial_number);
+        dev->set_websocket_url("");//dk14
+        dev->m_ip = device.local_ip;
+        if (!device.url.empty())
+            dev->m_frp_url = device.url;
+        dev->is_local_transitioned = false;
+        auto app_devices = wxGetApp().get_devices();
+        for (auto& nd : app_devices) {
+            if (nd.serial_number == device.serial_number) {
+                nd.is_local_transitioned = false;
+                if (!device.url.empty())
+                    nd.url = device.url;
+            }
+        }
+        wxGetApp().set_devices(app_devices);
     }
-
-    std::string p2p_clientId = user_id_ + "_" + t_user_token;
-
-    //y83
-    P2PManager::ConnectParams params;
-    params.client_id   = p2p_clientId;
-    params.server      = device.p2p_server;
-    params.relay_list  = device.p2p_relay_list;
-    params.device_id   = device.p2p_license;
-    params.user_token  = t_user_token;
+    if (!dev) return;
+    dev->active_p2p = false;
+    //dk14 Device page and multi-device send share P2P connection param construction.
+    P2PManager::ConnectParams params = P2PManager::makeConnectParams(device.p2p_license,
+        device.p2p_server,
+        device.p2p_relay_list);
 
     std::string serial = device.serial_number;
     std::thread([this, dev, params, serial]() {
@@ -599,6 +609,7 @@ void QDSPrinterWebView::TransitionToCloudDevice(const NetDevice& device, DeviceB
     m_status_book->ChangeSelection(1);
     LoadDisconnectPageOnly();
     m_device_manager->setSelected(device.serial_number);
+    clearPendingCommands();
     m_cur_deviceId = device.serial_number;
     allsizer->Layout();
     if (wxGetApp().mainframe != nullptr) {
@@ -612,7 +623,6 @@ void QDSPrinterWebView::TransitionToCloudDevice(const NetDevice& device, DeviceB
 
     wxGetApp().app_config->set("last_selected_machine", into_u8(machine_button->getIPLabel()));
     wxGetApp().app_config->set_bool("last_sel_machine_is_net", true);
-    wxGetApp().app_config->set("machine_list_net", "1");
     
 
     // 获取设备错误/通知信息
@@ -666,8 +676,7 @@ void QDSPrinterWebView::TransitionToNetDeviceViaLocal(const NetDevice& net_devic
 
     stopCloudStatusStream();
     //y84
-    if (P2PManager::instance().isConnected())
-        P2PManager::instance().disconnect();
+    P2PManager::instance().disconnect();
 
 
     // Select this button, deselect others
@@ -676,6 +685,7 @@ void QDSPrinterWebView::TransitionToNetDeviceViaLocal(const NetDevice& net_devic
 
     // Device ID is the cloud serial_number — consistent with AddNetButton
     const std::string device_id = net_device.serial_number;
+    clearPendingCommands();
     m_cur_deviceId = device_id;
 
     
@@ -685,7 +695,11 @@ void QDSPrinterWebView::TransitionToNetDeviceViaLocal(const NetDevice& net_devic
 	std::shared_ptr<QDSDevice> device = m_device_manager->getDevice(device_id);
     
     if (device) {
-        device->m_url = "ws://" + local_ip + ":7125/websocket";
+        //dk13  
+        //cloud -> local, remove the old connection to avoid health check false positives.
+        device->last_update = std::chrono::steady_clock::now();
+        device->m_status.clear();
+        device->set_websocket_url("ws://" + local_ip + ":7125/websocket");//dk14
         device->m_ip  = local_ip;
         device->m_frp_url = "http://" + local_ip;
         // Keep is_net_device = true — the button stays in the net section.
@@ -694,13 +708,13 @@ void QDSPrinterWebView::TransitionToNetDeviceViaLocal(const NetDevice& net_devic
         device->active_p2p = false;
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__
             << " Updated net device " << device_id
-            << " to use local WebSocket at " << device->m_url << std::endl;
+            << " to use local WebSocket at " << device->get_websocket_url() << std::endl;//dk14
     }
 
     //cj_5
     auto netDevices = wxGetApp().get_devices();
     for (int i = 0; i < netDevices.size(); ++i) {
-        if (netDevices[i].id == net_device.id && netDevices[i].local_ip == net_device.local_ip) {
+        if (netDevices[i].serial_number == net_device.serial_number) {
             netDevices[i].url = device->m_frp_url;
             netDevices[i].is_local_transitioned = true;
         }
@@ -733,7 +747,6 @@ void QDSPrinterWebView::TransitionToNetDeviceViaLocal(const NetDevice& net_devic
     // Persist selection: keep net section visible and marked as net
     wxGetApp().app_config->set("last_selected_machine", into_u8(machine_button->getIPLabel()));
     wxGetApp().app_config->set_bool("last_sel_machine_is_net", true);
-    wxGetApp().app_config->set("machine_list_net", "1");
     wxGetApp().plater()->update_machine_sync_status();
 }
 #endif
@@ -1410,6 +1423,9 @@ void QDSPrinterWebView::init_scroll_window(wxPanel* Panel) {
  void QDSPrinterWebView::SetPresetChanged(bool status) {
      if (status) {
         clearStatusPanelData();
+        //y87
+        RemoveAllDevices();
+
         DeleteButton();
         DeleteNetButton();
         leftScrolledWindow->DestroyChildren();
@@ -1576,11 +1592,17 @@ void QDSPrinterWebView::init_scroll_window(wxPanel* Panel) {
                     if(!wxGetApp().get_devices().empty())
                         startCloudStatusStream();
 
-					m_net_devices = wxGetApp().get_devices();
-					for (const auto& device : m_net_devices) {
+					//dk13 
+                    //Lock while rebuilding the list to avoid racing with SSDP patrol
+                    //On manual refresh, fetch the latest list directly from wxGetApp().get_devices()
+					std::vector<NetDevice> built_devices = wxGetApp().get_devices();
+					{
+						std::lock_guard<std::mutex> lk(m_net_devices_mutex);
+						m_net_devices = built_devices;
+					}
+					for (const auto& device : built_devices) {
 						AddNetButton(device);
 					}
-                    
 #endif
 
 //y84
@@ -1609,10 +1631,18 @@ void QDSPrinterWebView::init_scroll_window(wxPanel* Panel) {
             devicesizer->AddSpacer(7);
         }
  #if QDT_RELEASE_TO_PUBLIC
-        m_net_devices = wxGetApp().get_devices();
-        for (const auto& device : m_net_devices) {
+        //dk13 On startup, rebuild the Net device list
+        std::vector<NetDevice> built_devices = wxGetApp().get_devices();
+        {
+            std::lock_guard<std::mutex> lk(m_net_devices_mutex);
+            m_net_devices = built_devices;
+        }
+        for (const auto& device : built_devices) {
             AddNetButton(device);
         }
+        //dk14 
+        if (!built_devices.empty())
+            startCloudStatusStream();
 #endif
     }
     //y40
@@ -1689,10 +1719,14 @@ void QDSPrinterWebView::SetLoginStatus(bool status) {
             }
         }
 
+        //dk14
+        startSSDPPatrolThread();
 #endif
     } 
     else {
 #if QDT_RELEASE_TO_PUBLIC
+        //dk14
+        stopSSDPPatrolThread();
         std::vector<NetDevice> devices;
         wxGetApp().set_devices(devices);
 
@@ -1753,6 +1787,10 @@ QDSPrinterWebView::~QDSPrinterWebView()
         delete m_status_refresh_timer;
         m_status_refresh_timer = nullptr;
     }
+//dk13
+#if QDT_RELEASE_TO_PUBLIC
+    stopSSDPPatrolThread();
+#endif
     //cj_6
     if (m_thumb_flush_timer) {
         m_thumb_flush_timer->Stop();
@@ -1769,6 +1807,8 @@ QDSPrinterWebView::~QDSPrinterWebView()
     stopLegacyStatusPolling();
     if (m_device_manager) {
         m_device_manager->setConnectionEventCallback({});
+    //dk14
+        m_device_manager->setCommandAckCallback({});
         m_device_manager->setParameterUpdateCallback({});
         m_device_manager->setDeleteDeviceIDCallback({});
         m_device_manager->setFileInfoUpdateCallback({});
@@ -1887,6 +1927,9 @@ bool QDSPrinterWebView::select_device_by_id(const std::string& device_id)
 
     if (target_button == nullptr) return false;
 
+    //y87
+    if (target_button->GetIsSelected()) return true;
+
     wxEvtHandler* handler = target_button->GetEventHandler();
     if (handler == nullptr) return false;
 
@@ -1973,8 +2016,14 @@ bool QDSPrinterWebView::select_device_by_id(const std::string& device_id)
 		//cj_5 Try local WebSocket first if the same device is on LAN (via SSDP).
 		LocalDiscoveredDevice local_dev;
 		auto* qds = wxGetApp().qdsdevmanager;
-		if (qds && !device.local_ip.empty()
-		    && qds->findSSDPDeviceByIP(device.local_ip, local_dev)) {
+		auto d = m_device_manager->getDevice(device.serial_number);
+		//dk13 
+		if (d && d->ssdp_on_lan.load()) {
+			local_dev.serial_number = device.serial_number;
+			local_dev.ip            = d->ssdp_lan_ip;
+			LocalDiscoveredDevice live;
+			if (qds && qds->findSSDPDeviceBySerial(device.serial_number, live))
+				local_dev = live;
 			TransitionToNetDeviceViaLocal(device, local_dev, machine_button);
 		} else {
 			TransitionToCloudDevice(device, machine_button);
@@ -2069,6 +2118,27 @@ bool QDSPrinterWebView::select_device_by_id(const std::string& device_id)
          }
      }
  }
+
+ //y87
+ void QDSPrinterWebView::RemoveAllDevices()
+ {
+     if (m_device_manager == nullptr) {
+         return;
+     }
+
+     // removeDevice() erases devices_, so iterate over a copy of the ids.
+     std::vector<std::string> device_ids;
+     for (const auto& entry : m_device_manager->getDevices()) {
+         device_ids.push_back(entry.first);
+     }
+
+     for (const std::string& device_id : device_ids) {
+         m_device_manager->removeDevice(device_id);
+     }
+
+     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " removed " << device_ids.size() << " device(s)";
+ }
+
  void QDSPrinterWebView::DeleteButton()
  {
      if (m_buttons.empty()) {
@@ -2153,9 +2223,13 @@ void QDSPrinterWebView::OnRefreshButtonClick(wxCommandEvent &event)
     if (m_isloginin) {
         MakerHttpHandle::getInstance().get_maker_device_list();
     }
-    m_net_devices = wxGetApp().get_devices();
-    for (const auto &device : m_net_devices) {
-        vec1.push_back(device.device_name);
+    
+    {
+        std::lock_guard<std::mutex> lk(m_net_devices_mutex);
+        m_net_devices = wxGetApp().get_devices();
+        for (const auto &device : m_net_devices) {
+            vec1.push_back(device.device_name);
+        }
     }
     for (DeviceButton *button : m_net_buttons) {
         vec2.push_back(button->GetLabel().ToStdString());
@@ -2381,39 +2455,103 @@ void QDSPrinterWebView::onTaskDispatchResult(wxCommandEvent& event)
         << ", msg=" << event.GetString().ToStdString();
 }
 
+//dk14 Toggle the waiting animation and enabled state of the print-control button or filament slot by task type.
+void QDSPrinterWebView::applyCommandWaiting(const PrinterTask& task, bool enter)
+{
+    if (!t_status_page) return;
+    if (task.type == PrinterTaskType::StatusPanel)
+        t_status_page->set_print_control_pending(task.int_value, enter);
+    else
+        t_status_page->set_box_pending(task.slot_index, enter);
+}
+
+// dk14 Uniformly check send conditions, select the channel, and record the ACK deadline
+bool QDSPrinterWebView::sendTask(PrinterTask& task)
+{
+    if (!m_task_dispatcher ) return false;
+    const auto phase = GetConnectionPhase();
+    if (phase != MonitorConnectionPhase::LocalPrinter && phase != MonitorConnectionPhase::CloudPrinter) return false;
+    task.transport = phase == MonitorConnectionPhase::LocalPrinter ? PrinterTaskTransport::Local : PrinterTaskTransport::Cloud;
+    const bool wait_for_ack = (task.type == PrinterTaskType::StatusPanel && task.event_type == EVTSET_PRINT_CONTROL)
+        || task.type == PrinterTaskType::RefreshRfid
+        || (task.type == PrinterTaskType::SetBox && (task.event_type == EVTSET_FILAMENT_LOAD
+            || task.event_type == EVTSET_FILAMENT_UNLOAD || task.event_type == EVTSET_FILAMENT_EJECT));
+    if (wait_for_ack) {
+        for (const auto& entry : m_pending_commands) {
+            const auto& pending = entry.second.first;
+            if (pending.device_id != task.device_id) continue;
+            if (task.type != PrinterTaskType::StatusPanel && pending.type != PrinterTaskType::StatusPanel) return false;
+            if (task.type == PrinterTaskType::StatusPanel && pending.type == PrinterTaskType::StatusPanel
+                && (task.int_value == 2) == (pending.int_value == 2)) return false;
+        }
+        applyCommandWaiting(task, true);
+        if (t_status_page) t_status_page->Update();
+    }
+    PrinterTaskResult result{false, PrinterTaskErrorCode::TransportUnavailable, "Transport unavailable"};
+    if (task.transport == PrinterTaskTransport::Local)
+        result = m_task_dispatcher->dispatch(task);
+#if QDT_RELEASE_TO_PUBLIC
+    else
+        result = m_task_dispatcher->dispatch(task, m_env, PRINTERTYPE);
+#endif
+    emitTaskDispatchResult(task.type, result);
+    if (wait_for_ack) {
+        if (result.success && !result.command_id.empty())
+            m_pending_commands.emplace(result.command_id, std::make_pair(task, std::chrono::steady_clock::now() + std::chrono::seconds(COMMAND_TIMEOUT)));
+        else
+            applyCommandWaiting(task, false);
+    }
+    return result.success;
+}
+
+//dk14 Support Local numeric id and Cloud commandId; match same ID to end wait.
+void QDSPrinterWebView::onCommandAck(const std::string& device_id, const json& ack)
+{
+    const auto get_id = [](const json& object, std::initializer_list<const char*> keys) -> std::string {
+        if (!object.is_object()) return {};
+        for (const char* key : keys) {
+            const auto value = object.find(key);
+            if (value == object.end()) continue;
+            if (value->is_string()) return value->get<std::string>();
+            if (value->is_number_integer()) return value->dump();
+        }
+        return {};
+    };
+
+    std::string command_id = get_id(ack, { "commandId", "command_id" });
+    if (command_id.empty()) command_id = get_id(ack.value("result", json::object()), { "commandId", "command_id" });
+    if (command_id.empty()) command_id = get_id(ack, { "id" });
+
+    auto it = m_pending_commands.find(command_id);
+    if (it == m_pending_commands.end() || it->second.first.device_id != device_id) return;
+    if (m_cur_deviceId == device_id) applyCommandWaiting(it->second.first, false);
+    m_pending_commands.erase(it);
+    BOOST_LOG_TRIVIAL(info) << "command ACK device=" << device_id << " command_id=" << command_id << " ack=" << ack.dump();
+}
+
+//dk14 Restore only the current device's control for the matching operation
+void QDSPrinterWebView::clearPendingCommands()
+{
+    for (const auto& entry : m_pending_commands) applyCommandWaiting(entry.second.first, false);
+    m_pending_commands.clear();
+}
+
+//dk14
 void QDSPrinterWebView::onStatusPanelTask(wxCommandEvent& event)
 {
-   if (m_task_dispatcher == nullptr)
-        return;
-
     PrinterTask task;
     task.type = PrinterTaskType::StatusPanel;
     task.device_id = m_cur_deviceId;
     task.event_type = event.GetEventType();
     task.int_value = event.GetInt();
     task.string_key = event.GetString().ToStdString();
-
-    if (GetConnectionPhase() == MonitorConnectionPhase::LocalPrinter) {
-        task.transport = PrinterTaskTransport::Local;
-        PrinterTaskResult result = m_task_dispatcher->dispatch(task);
-        emitTaskDispatchResult(task.type, result);
-        return;
-    }
-
-#if QDT_RELEASE_TO_PUBLIC
-    task.transport = PrinterTaskTransport::Cloud;
-    PrinterTaskResult result = m_task_dispatcher->dispatch(task, m_env, PRINTERTYPE);
-    emitTaskDispatchResult(task.type, result);
-#endif
+    sendTask(task);
 }
 
 
 //cj_1
 void QDSPrinterWebView::onSetBoxTask(wxCommandEvent& event)
 {
-    if (m_task_dispatcher == nullptr)
-        return;
-
     PrinterTask task;
     task.type = PrinterTaskType::SetBox;
     task.device_id = m_cur_deviceId;
@@ -2422,26 +2560,16 @@ void QDSPrinterWebView::onSetBoxTask(wxCommandEvent& event)
 
     // y84
     if (task.event_type == EVTSET_FILAMENT_INFO) {
+        //lp02
         // Producer always attaches a FilamentInfoPayload for this event.
         if (FilamentInfoPayload* p = static_cast<FilamentInfoPayload*>(event.GetClientObject())) {
-            task.filament_color = p->color;
-            task.filament_vendor = p->vendor;
-            task.filament_type = p->type;
+           task.filament_color = p->color;
+           task.filament_vendor = p->vendor;
+           task.filament_type = p->type;
         }
     }
 
-    if (GetConnectionPhase() == MonitorConnectionPhase::LocalPrinter) {
-        task.transport = PrinterTaskTransport::Local;
-        PrinterTaskResult result = m_task_dispatcher->dispatch(task);
-        emitTaskDispatchResult(task.type, result);
-        return;
-    }
-
-#if QDT_RELEASE_TO_PUBLIC
-    task.transport = PrinterTaskTransport::Cloud;
-    PrinterTaskResult result = m_task_dispatcher->dispatch(task, m_env, PRINTERTYPE);
-    emitTaskDispatchResult(task.type, result);
-#endif
+    sendTask(task);
 }
 
 
@@ -2456,20 +2584,15 @@ void QDSPrinterWebView::onRefreshRfid(wxCommandEvent& event)
     PrinterTask task;
     task.type = PrinterTaskType::RefreshRfid;
     task.device_id = m_cur_deviceId;
-    task.slot_index = static_cast<int>(canId);
-
-    if (GetConnectionPhase() == MonitorConnectionPhase::LocalPrinter) {
-        task.transport = PrinterTaskTransport::Local;
-        PrinterTaskResult result = m_task_dispatcher->dispatch(task);
-        emitTaskDispatchResult(task.type, result);
-        return;
-    }
-
-#if QDT_RELEASE_TO_PUBLIC
-    task.transport = PrinterTaskTransport::Cloud;
-    PrinterTaskResult result = m_task_dispatcher->dispatch(task, m_env, PRINTERTYPE);
-    emitTaskDispatchResult(task.type, result);
-#endif
+// dk14 Validate the AMS ID and slot ID, and convert them to a global slot number.
+    const int ams_id = event.GetInt();
+    if (canId < 0 || canId > 3 || ams_id < 0 || ams_id > 3) return;
+    task.slot_index = ams_id * 4 + static_cast<int>(canId);
+    const auto device = m_device_manager->getDevice(task.device_id);
+    if (!device || device->m_extruder_filament
+        || task.slot_index >= static_cast<int>(device->m_boxData.size())
+        || !device->m_boxData[task.slot_index].hasMaterial) return;
+    sendTask(task);
 }
 
 
@@ -3517,8 +3640,9 @@ void QDSPrinterWebView::onCloudDeviceMessage(const std::string& event, const std
 	 try
 	 {
 		 json msgJson = json::parse(data);
-		 if (!msgJson.contains("data") && !msgJson["data"].is_object()
-			 && !msgJson.contains("serialNumber") && !msgJson["serialNumber"].is_string()
+		 //dk14 Only process Cloud-device serial number and data field.
+		 if (!msgJson.is_object() || !msgJson.contains("data")
+			 || !msgJson.contains("serialNumber") || !msgJson["serialNumber"].is_string()
 			 )
 		 {
 		 
@@ -3568,15 +3692,25 @@ void QDSPrinterWebView::onCloudDeviceMessage(const std::string& event, const std
                 }
             });
         }
-//y84
 
-		string dataStr = msgJson["data"].get<std::string>();
+        //dk14
+        string dataStr = msgJson["data"].is_string() ? msgJson["data"].get<std::string>() : msgJson["data"].dump();
 		json   dataJson;
 		try {
 			dataJson = json::parse(dataStr);
 		} catch (...) {
 			BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << "mqtt data parse fail: " << dataStr << std::endl;
 		}
+        //dk14
+        if (event == "ack" && dataJson.is_object()) {
+            json ack = dataJson;
+            for (const char* key : {"commandId", "command_id"})
+                if (msgJson.contains(key)) ack[key] = msgJson[key];
+            wxGetApp().CallAfter([this, weak_life, device_id, ack]() {
+                if (weak_life.expired() || m_isDestroying) return;
+                onCommandAck(device_id, ack);
+            });
+        }
 
 		json status;
 
@@ -3613,7 +3747,7 @@ void QDSPrinterWebView::onCloudDeviceMessage(const std::string& event, const std
 						}
 					}
 					if (!nozzle_diameter_temp.empty()) {
-						device->m_nozzle_diameter = nozzle_diameter_temp;
+						device->m_nozzle_diameter.store(nozzle_diameter_temp.front()); //y87
 					}
 				}
 			}
@@ -3626,7 +3760,6 @@ void QDSPrinterWebView::onCloudDeviceMessage(const std::string& event, const std
 				if (device)
 					device->updatePrinterStatusData(dataJson);
 			}
-			requestStatusRefresh(device_id);
 			return;
 		}
 
@@ -3674,6 +3807,8 @@ void QDSPrinterWebView::onCloudDeviceMessage(const std::string& event, const std
 			std::string oldPrintFileName = device->m_print_filename;
 			device->updateByJsonData(status);
 			device->last_update = std::chrono::steady_clock::now();
+			//y123 云端 SSE 路径不经 updateDeviceData，需单独把状态同步到镜像 MachineObject。
+			qds_bridge_sync_device(*device);
 
             //y84
 			if (oldPrintFileName != device->m_print_filename) {
@@ -3717,12 +3852,6 @@ void QDSPrinterWebView::onCloudDeviceMessage(const std::string& event, const std
                     }
                 }
 			}
-
-			//y83 Edge-triggered like the WS path; the coalescing timer filters
-			// by the currently selected device on the UI thread.
-			if (device->is_update.exchange(false)) {
-				requestStatusRefresh(device_id);
-			}
 		});
 
 	 }
@@ -3744,6 +3873,15 @@ void QDSPrinterWebView::InitDeviceManager(){
     //y84
     std::weak_ptr<int> weak_life = m_lifetime;
 
+    //dk14
+    m_device_manager->setCommandAckCallback([this, weak_life](const std::string& device_id, const json& ack) {
+        if (weak_life.expired()) return;
+        wxGetApp().CallAfter([this, weak_life, device_id, ack]() {
+            if (weak_life.expired() || m_isDestroying) return;
+            onCommandAck(device_id, ack);
+        });
+    });
+
     m_device_manager->setConnectionEventCallback([this, weak_life](const std::string& device_id, std::string new_status){
         if (weak_life.expired())    //cj_4
             return;
@@ -3751,10 +3889,12 @@ void QDSPrinterWebView::InitDeviceManager(){
             //cj_4 Destroyed between QueueEvent() and dispatch.
             if (weak_life.expired())
                 return;
-            //cj_2
-			if (m_isUpdating) {
-				return;
-			}
+            //dk14
+            if (m_cur_deviceId == device_id && 
+                (new_status == "offline" 
+                || new_status == "disconnected" 
+                || new_status == "error"))
+                clearPendingCommands();
             //cj_4
             {
                 std::lock_guard<std::mutex> lock(m_ui_map_mutex);
@@ -3768,17 +3908,9 @@ void QDSPrinterWebView::InitDeviceManager(){
     });
 
 
-    m_device_manager->setParameterUpdateCallback([this](const std::string& device_id) {
-        //cj_6 Coalesce: mark the device dirty; the UI-thread timer performs the
-        // actual refresh at a bounded rate instead of one CallAfter per WS message.
-        requestStatusRefresh(device_id);
-    });
+    //y123 参数变化不再通知 UI：页面由拓竹 1s 轮询读取 MachineObject。
 
     m_device_manager->setDeleteDeviceIDCallback([this](const std::string& device_id){
-		//cj_2
-		if (m_isUpdating) {
-			return;
-		}
         std::lock_guard<std::mutex> lock(m_ui_map_mutex);
         m_device_id_to_button.erase(device_id);
         //cj_4
@@ -3860,6 +3992,8 @@ void QDSPrinterWebView::bindTaskHandle()
     t_status_page->Bind(EVTSET_BACK, &QDSPrinterWebView::onStatusPanelTask, this);
     //cj_4
     t_status_page->Bind(EVTSET_COOLER_SWITCH, &QDSPrinterWebView::onStatusPanelTask, this);
+    //lp02
+    t_status_page->Bind(EVTSET_BOX_DRYING, &QDSPrinterWebView::onStatusPanelTask, this);
     t_status_page->Bind(EVTSET_LEVELING_ENABLE, &QDSPrinterWebView::onStatusPanelTask, this);
     t_status_page->Bind(EVTSET_AMS_ENABLE, &QDSPrinterWebView::onStatusPanelTask, this);
     t_status_page->Bind(EVTSET_COOLLINGFAN_SPEED, &QDSPrinterWebView::onStatusPanelTask, this);
@@ -3939,6 +4073,8 @@ void QDSPrinterWebView::ResetStatusPanel()
     m_list_render_device_id.clear();
     m_rendered_model_sig.clear();
     m_rendered_timelapse_sig.clear();
+    //y85 切设备后不等节流窗口，下一次定时器就把新设备的数据刷上去
+    m_last_status_page_refresh = {};
 
     DownloadManager::getInstance().cancelAllDownloads();
 
@@ -3957,201 +4093,15 @@ void QDSPrinterWebView::ResetStatusPanel()
     t_status_page->clear_model_item();
     //cj_5 Clear old device's HMS error data on device switch
     t_status_page->update_hms_data({}, "");
+    //lp02
+    if (m_device_manager) {
+        if (auto device = m_device_manager->getDevice(m_cur_deviceId)) {
+            std::lock_guard<std::mutex> lock(device->m_errorData_mtx);
+            device->m_needUpdateErrorData = true;
+        }
+    }
     //cj_4
     resetProgressWatchdogHeartbeat();
-}
-
-//cj_5
-std::string extractEndNumbers(const std::string& str);
-
-//cj_5
-void QDSPrinterWebView::ApplyDeviceDataToStatusPanel(const std::string& device_id, std::shared_ptr<QDSDevice> device)
-{
-    //y84
-    if (m_isDestroying || wxGetApp().is_closing()) {
-        return;
-    }
-
-    if (t_status_page == nullptr || device == nullptr || !device->is_online()) {
-        return;
-    }
-
-    //y84
-    t_status_page->update_setting_options();
-
-    t_status_page->update_temp_data(
-        m_device_manager->getDeviceTempNozzle(device_id),
-        m_device_manager->getDeviceTempBed(device_id),
-        m_device_manager->getDeviceTempChamber(device_id)
-    );
-
-    if (device->m_print_cur_layer != 0 && device->m_print_cur_layer != device->m_print_total_layer) {
-        m_last_progress_heartbeat = std::chrono::steady_clock::now();
-    }
-
-    t_status_page->update_temp_target(device->m_target_extruder, device->m_target_bed, device->m_target_chamber);
-    t_status_page->update_temp_ctrl(device);
-
-    int duration = 1;
-    if (!device->m_print_duration.empty()) {
-        duration = std::stoi(device->m_print_duration);
-    }
-    float progress = device->m_print_progress_float;
-    int totalTime = 0;
-    int remainTime = 0;
-    if (progress > 0 && progress < 1 && duration > 0) {
-        totalTime = static_cast<double>(duration) / device->m_print_progress_float;
-        remainTime = totalTime - duration;
-    }
-    std::string layer = _L("Layer: N/A").ToStdString();
-    if (device->m_print_total_layer != 0) {
-        layer = "Layer: " + std::to_string(device->m_print_cur_layer) + "/" + std::to_string(device->m_print_total_layer);
-    }
-
-    t_status_page->update_progress(device->m_print_filename, layer, device->m_print_total_time,
-        device->m_filament_weight, remainTime, progress,device->m_print_msg);
-    t_status_page->update_print_status(device->m_status);
-    t_status_page->update_camera_url(device->m_frp_url + "/webcam/?action=snapshot");
-    t_status_page->update_thumbnail(device->m_print_png_url);
-    t_status_page->update_light_status(device->m_case_light);
-    t_status_page->update_fan_speed(AIR_FUN::FAN_COOLING_0_AIRDOOR, device->m_cooling_fan_speed * 10.0);
-    t_status_page->update_fan_speed(AIR_FUN::FAN_REMOTE_COOLING_0_IDX, device->m_auxiliary_fan_speed * 10.0);
-    t_status_page->update_fan_speed(AIR_FUN::FAN_CHAMBER_0_IDX, device->m_chamber_fan_speed * 10.0);
-    if (device->m_polar_cooler_dirty_for_ui.exchange(false)) {
-        t_status_page->update_polar_cooler(device->m_polar_cooler.load());
-    }
-    t_status_page->update_print_speed_display_for_qds(device->m_print_speed_display_percent);
-    t_status_page->update_homed_axes(device->m_home_axes);
-    t_status_page->update_extruder_filament(device->m_extruder_filament);
-    //y84
-    t_status_page->update_camera_state(device);
-
-    if (device->box_is_update) {
-        // y85: coalesce rapid box-data renders. During initial box-info loading
-        // the printer pushes a burst of box/AMS status; rebuilding the whole
-        // AMS control + filament combos synchronously on the UI thread for every
-        // change would freeze the UI until the stream settles. Throttle the
-        // heavy render to once per kBoxRenderDebounceMs; the final state is
-        // always honoured because box_is_update stays true until consumed.
-        auto now = std::chrono::steady_clock::now();
-        if ((now - m_last_box_render_time) < std::chrono::milliseconds(kBoxRenderDebounceMs)) {
-            // still streaming: defer the heavy rebuild to the next timer tick
-        } else {
-        std::vector<Slic3r::GUI::Caninfo> cans(17);
-        for (int i = 0; i < 17; ++i) {
-            cans[i].can_id = std::to_string(i);
-            if (device->m_boxData[i].hasMaterial) {
-                cans[i].material_colour = wxColour(device->m_boxData[i].colorHexCode);
-                cans[i].material_name = device->m_boxData[i].name;
-                cans[i].material_state = AMSCanType::AMS_CAN_TYPE_VIRTUAL;
-                cans[i].ctype = 2;  // Single Color
-                cans[i].filament_id = device->m_boxData[i].filament_id;
-            }
-            else {
-                cans[i].material_colour = *wxWHITE;
-                cans[i].material_state = AMSCanType::AMS_CAN_TYPE_EMPTY;
-            }
-        }
-
-        Slic3r::GUI::AMSinfo amsExt;
-        amsExt.ams_id = "11";
-        amsExt.ams_type = DevAmsType::EXT_SPOOL;
-        amsExt.current_step = AMSPassRoadSTEP::AMS_ROAD_STEP_NONE;
-        amsExt.cans = std::vector<Slic3r::GUI::Caninfo>{ cans[16] };
-        std::vector<AMSinfo> ext_info{ amsExt };
-
-        std::vector<AMSinfo> boxS;
-        for (int i = 0; i < device->m_box_count; ++i) {
-            AMSinfo ams;
-            ams.ams_id = std::to_string(i);
-            ams.ams_humidity_percent = device->m_boxHumidity[i];
-            ams.current_temperature = device->m_boxTemperature[i];
-            ams.ams_type = DevAmsType::N3F;
-            ams.current_step = AMSPassRoadSTEP::AMS_ROAD_STEP_NONE;
-            // QDS gen-2 box marker: drives the Unload-button-hide rule in AMSControl.
-            ams.identity = device->m_box_identity;
-            for (int j = i * 4; j < (i + 1) * 4; ++j) {
-                Slic3r::GUI::Caninfo local_can = cans[j];
-                local_can.can_id = std::to_string(j - i * 4);
-                ams.cans.push_back(local_can);
-            }
-            boxS.push_back(ams);
-        }
-
-        t_status_page->update_boxs(boxS, ext_info);
-        if (device->m_is_init_filamentConfig) {
-            t_status_page->set_filament_config(device->m_filamentConfig);
-        }
-
-        std::string slotNumSyncStr = extractEndNumbers(device->m_cur_slot);
-        if (slotNumSyncStr != "") {
-            t_status_page->update_cur_slot(std::stoi(slotNumSyncStr));
-        }
-        t_status_page->update_AMSSettingData(device->m_auto_read_rfid, device->m_init_detect, device->m_auto_reload_detect);
-
-        if (device->m_is_init_filamentConfig) {
-            PresetBundle* preset_bundle = wxGetApp().preset_bundle;
-            if (preset_bundle) {
-                std::string cur_preset_name = wxGetApp().get_tab(Preset::TYPE_PRINTER)->get_presets()->get_edited_preset().name;
-                if (cur_preset_name.find(device->m_type) != std::string::npos) {
-                    wxGetApp().qdsdevmanager->upBoxInfoToBoxMsg(device);
-                }
-            }
-        }
-
-        device->box_is_update = false;
-            m_last_box_render_sig = device->m_box_signature;
-            m_last_box_render_time = now;
-        }
-    }
-
-
-    if (device->m_is_update_box_temp) {
-        for (int i = 0; i < device->m_boxTemperature.size(); ++i) {
-            t_status_page->update_AMS_temp(i, device->m_boxTemperature[i]);
-        }
-        for (int i = 0; i < device->m_boxHumidity.size(); ++i) {
-            t_status_page->update_AMS_humidity(i, device->m_boxHumidity[i]);
-        }
-        device->m_is_update_box_temp = false;
-    }
-    RefreshStatusFileLists(device);
-
-
-    //cj_5 Update HMS error data for the notification button.
-    // Always pass current error data — update_hms_data handles device change internally.
-    if (device->m_needUpdateErrorData) {
-        // m_errorData 由 websocket 线程写入（push/erase/sort），UI 线程读取/删除，需加锁保护
-        std::lock_guard<std::mutex> lock(device->m_errorData_mtx);
-        t_status_page->update_hms_data(device->m_errorData, device->m_id);
-        device->m_needUpdateErrorData = false;
-
-        wxWindow* panel = wxGetApp().mainframe->m_tabpanel->GetCurrentPage();
-        bool isCurPanel = (panel == this);
-        if (device->m_errorData.size() > 0 && isCurPanel) {
-            if (m_device_error_dlg) {
-                m_device_error_dlg->Destroy();
-                m_device_error_dlg = nullptr;
-            }
-
-            const auto& err = device->m_errorData[device->m_errorData.size() - 1];
-            if(err.error_type >= 2)
-                t_status_page->update_error_message(err.error_message);
-
-            for (int i = static_cast<int>(device->m_errorData.size()) - 1; i >= 0; --i) {
-                auto& err = device->m_errorData[i];
-                if (!err.error_popup) {
-                    continue;
-                }
-                m_device_error_dlg = new DeviceErrorDialog(nullptr, this);
-                m_device_error_dlg->set_show_msg(from_u8(err.error_message));
-                m_device_error_dlg->show_error(from_u8(err.error_code));
-                break;
-            }
-        }
-    }
-
-    
 }
 
 //cj_5
@@ -4421,65 +4371,6 @@ void QDSPrinterWebView::updateDeviceButton(const std::string& device_id, std::st
     }
 }
 
-
-//cj_1
-std::string extractEndNumbers(const std::string& str) {
-	size_t endPos = str.find_last_not_of("0123456789");
-
-	if (endPos == std::string::npos) {
-		return str;
-	}
-	else if (endPos == str.length() - 1) {
-		return "";
-	}
-	else {
-		return str.substr(endPos + 1);
-	}
-}
-void QDSPrinterWebView::updateDeviceParameter(const std::string& device_id) {
-    //y84
-    if (m_isDestroying || wxGetApp().is_closing()) {
-        return;
-    }
-
-    DeviceButton* t_button = nullptr;
-    {
-        m_isUpdating = true;
-        {
-            std::lock_guard<std::mutex> lock(m_ui_map_mutex);
-            auto it = m_device_id_to_button.find(device_id);
-            if (it != m_device_id_to_button.end()) {
-                t_button = it->second;
-            }
-        }
-
-        if (m_cur_deviceId == device_id) {
-            hideLoadingOverlay();
-
-            auto device = m_device_manager->getDevice(device_id);
-            if (device == nullptr) {
-                m_isUpdating = false;
-                return;
-            }
-
-            //cj_5
-            ApplyDeviceDataToStatusPanel(device_id, device);
-        }
-
-        m_isUpdating = false;
-    }
-}
-
-//y83
-// Mark the device as needing a UI refresh. Safe to call from any thread
-// (WebSocket thread, SSE callback, UI thread); the UI timer consumes it.
-void QDSPrinterWebView::requestStatusRefresh(const std::string& device_id)
-{
-    std::lock_guard<std::mutex> lock(m_status_refresh_mutex);
-    m_status_refresh_pending   = true;
-    m_status_refresh_device_id = device_id;
-}
-
 //y83
 // Bounded-rate coalesced refresh: at most one status refresh per timer tick,
 // no matter how many notify_status_update messages arrived in between.
@@ -4491,27 +4382,241 @@ void QDSPrinterWebView::onStatusRefreshTimer(wxTimerEvent& event)
         return;
     }
 
-    std::string device_id;
-    {
-        std::lock_guard<std::mutex> lock(m_status_refresh_mutex);
-        if (!m_status_refresh_pending) {
-            return;
+    //dk14 Check ACK deadlines; on timeout, restore controls and remove the waiting record.
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = m_pending_commands.begin(); it != m_pending_commands.end();) {
+        if (now < it->second.second) {
+            ++it;
+            continue;
         }
-        m_status_refresh_pending   = false;
-        device_id                  = m_status_refresh_device_id;
-        m_status_refresh_device_id.clear();
+        if (m_cur_deviceId == it->second.first.device_id) applyCommandWaiting(it->second.first, false);
+        it = m_pending_commands.erase(it);
     }
 
-    if (device_id.empty()) {
+    //y85 拓竹设备页的刷新由 MonitorPanel 的 1s 定时器驱动；QDS 设备页用的是
+    // 本控件里的 StatusPanel，所以在这里补同等职责：定时从 MachineObject 全量重读。
+    refreshStatusPageFromMachineObject();
+}
+
+//y85 QDS 设备页的 StatusPanel 刷新入口。
+// 数据方向：QDSDevice --(QdsMachineBridge::apply_snapshot)--> MachineObject --(本函数)--> StatusPanel。
+// 与 MonitorPanel::update_all 的差异：不判 Tab、不切 show_status、不碰相机，
+// 只做"当前可见 + 已连接 + 首包已到"三项门控后全量 update。
+void QDSPrinterWebView::refreshStatusPageFromMachineObject()
+{
+    if (t_status_page == nullptr || m_isDestroying || wxGetApp().is_closing())
         return;
-    }
-    // Only the currently selected device has visible status UI; skip stale
-    // pending updates that arrived for other devices.
-    if (m_cur_deviceId == device_id) {
-        updateDeviceParameter(device_id);
+    // 浏览器页（本地 Klipper Web UI）或整页隐藏时，StatusPanel 不可见，不刷。
+    if (!t_status_page->IsShown())
+        return;
+    if (m_cur_deviceId.empty())
+        return;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (m_last_status_page_refresh.time_since_epoch().count() != 0 &&
+        now - m_last_status_page_refresh < std::chrono::milliseconds(kStatusPageRefreshIntervalMs))
+        return;
+
+    Slic3r::DeviceManager* dev_mgr = wxGetApp().getDeviceManager();
+    if (dev_mgr == nullptr)
+        return;
+
+    MachineObject* obj = dev_mgr->get_local_machine(m_cur_deviceId);
+    if (obj == nullptr || !obj->is_qds_device)
+        return;
+
+    // 未连接 / 首包未到：保留既有的断连页与占位值，不用半成品数据覆盖 UI。
+    // is_info_ready() 的 QDS 分支已含 m_push_count > 0，等价于"已收到首帧"。
+    if (!obj->is_connected() || !obj->is_info_ready())
+        return;
+
+    m_last_status_page_refresh = now;
+
+    t_status_page->sync_current_dev(obj);
+    // StatusPanel::update(MachineObject*) 是非 public 的拓竹内部入口，这里走公开转发。
+    t_status_page->update_from_qds_machine(obj);
+    //lp02
+    t_status_page->update_setting_options();
+    // if (m_device_manager)
+    //     t_status_page->update_camera_state(m_device_manager->getDevice(m_cur_deviceId));
+    if (m_device_manager) {
+        auto device = m_device_manager->getDevice(m_cur_deviceId);
+        t_status_page->update_camera_state(device);
+        //lp02
+        if (device) {
+            t_status_page->update_camera_url(device->m_frp_url + "/webcam/?action=snapshot");
+            
+            std::lock_guard<std::mutex> lock(device->m_errorData_mtx);
+            if (device->m_needUpdateErrorData) {
+                t_status_page->update_hms_data(device->m_errorData, device->m_id);
+                device->m_needUpdateErrorData = false;
+            }
+        }
+        if (device && device->m_polar_cooler_dirty_for_ui.exchange(false)) {
+            t_status_page->update_polar_cooler(device->m_polar_cooler.load());
+        }
     }
 }
 
+#if QDT_RELEASE_TO_PUBLIC
+//dk14 Started on Maker login, stopped on logout / close.
+void QDSPrinterWebView::startSSDPPatrolThread()
+{
+    if (m_ssdp_patrol_thread.joinable())
+        return;
+    {
+        std::lock_guard<std::mutex> lk(m_ssdp_patrol_mtx);
+        m_ssdp_patrol_stop = false;
+    }
+    m_ssdp_patrol_thread = std::thread([this]() { ssdpPatrolLoop(); });
+}
+
+void QDSPrinterWebView::stopSSDPPatrolThread()
+{
+    {
+        std::lock_guard<std::mutex> lk(m_ssdp_patrol_mtx);
+        m_ssdp_patrol_stop = true;
+    }
+    m_ssdp_patrol_cv.notify_all();
+    if (m_ssdp_patrol_thread.joinable())
+        m_ssdp_patrol_thread.join();
+}
+
+//dk13
+void QDSPrinterWebView::ssdpPatrolLoop()
+{
+    struct ScanState {
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool done{ false };
+        std::unordered_map<std::string, LocalDiscoveredDevice> devices;
+    };
+
+    std::weak_ptr<int> weak_life = m_lifetime;
+    while (true) {
+        auto* qds = wxGetApp().qdsdevmanager;
+        if (qds) {
+            auto state = std::make_shared<ScanState>();
+            qds->refreshSSDPDevices(true, [state](SSDPDiscovery::Snapshot devices) {
+                std::lock_guard<std::mutex> lk(state->mtx);
+                for (const auto& lan_device : devices) {
+                    if (!lan_device.serial_number.empty())
+                        state->devices[lan_device.serial_number] = lan_device;
+                }
+                state->done = true;
+                state->cv.notify_all();
+            });
+
+            bool got = false;
+            {
+                std::unique_lock<std::mutex> lk(state->mtx);
+                for (int i = 0; i < 150 && !state->done && !m_isDestroying && !m_ssdp_patrol_stop; ++i)
+                    state->cv.wait_for(lk, std::chrono::milliseconds(200));
+                got = state->done;
+            }
+            //dk14
+            if (m_isDestroying || m_ssdp_patrol_stop)
+                return;
+            if (got) {
+                std::unordered_map<std::string, LocalDiscoveredDevice> result;
+                {
+                    std::lock_guard<std::mutex> lk(state->mtx);
+                    result = state->devices;
+                }
+                wxGetApp().CallAfter([this, weak_life, result = std::move(result)]() {
+                    if (weak_life.expired() || m_isDestroying || wxGetApp().is_closing())
+                        return;
+                    applySSDPPatrolResult(result);
+                });
+            }
+        }
+        std::unique_lock<std::mutex> lk(m_ssdp_patrol_mtx);
+        // Wait for the next patrol interval, or exit when stop is signaled
+        if (m_ssdp_patrol_cv.wait_for(lk, std::chrono::milliseconds(kSSDPPatrolIntervalMs),
+                                      [this]() { return m_ssdp_patrol_stop.load(); }))
+            return;
+    }
+}
+
+//dk14 
+void QDSPrinterWebView::applySSDPPatrolResult(const std::unordered_map<std::string, LocalDiscoveredDevice>& lan_devices)
+{
+    if (!m_device_manager) 
+        return;
+    const auto net_devices = wxGetApp().get_devices();
+    auto find_net = [&net_devices](const std::string& serial) -> const NetDevice* {
+        for (const auto& net : net_devices)
+            if (net.serial_number == serial) return &net;
+        return nullptr;
+    };
+
+    auto selected = m_device_manager->getSelectedDevice();
+    const std::string selected_serial =
+        (selected && selected->is_net_device) ? selected->m_serial_number : std::string();
+
+    auto switch_to_local = [](auto& device) {
+        device->set_websocket_url("ws://" + device->ssdp_lan_ip + ":7125/websocket");
+        device->m_ip      = device->ssdp_lan_ip;
+        device->m_frp_url = "http://" + device->ssdp_lan_ip;
+    };
+
+    for (const auto& entry : m_device_manager->getDevices()) {
+        auto device = entry.second;
+        if (!device || !device->is_net_device) continue;
+
+        const std::string& serial = device->m_serial_number;
+
+        const auto found = lan_devices.find(serial);
+        const bool on_lan = (found != lan_devices.end());
+        device->ssdp_on_lan.store(on_lan);
+        if (on_lan) device->ssdp_lan_ip = found->second.ip;
+
+        const bool using_local = device->is_local_transitioned.load();
+        const bool is_selected = (serial == selected_serial);
+
+        if (on_lan) {
+            if (using_local) continue;
+
+            if (is_selected) {
+                const NetDevice* net = find_net(serial);
+                DeviceButton* button = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(m_ui_map_mutex);
+                    const auto it = m_device_id_to_button.find(serial);
+                    if (it != m_device_id_to_button.end()) button = it->second;
+                }
+                LocalDiscoveredDevice local_device;
+                local_device.serial_number = serial;
+                local_device.ip = device->ssdp_lan_ip;
+                TransitionToNetDeviceViaLocal(*net, local_device, button);
+            } else {
+                switch_to_local(device);
+                device->active_p2p = false;
+                device->is_local_transitioned = true;
+            }
+        } else {
+            if (!using_local) continue;
+
+            if (is_selected) {
+                const NetDevice* net = find_net(serial);
+                DeviceButton* button = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(m_ui_map_mutex);
+                    const auto it = m_device_id_to_button.find(serial);
+                    if (it != m_device_id_to_button.end()) button = it->second;
+                }
+                TransitionToCloudDevice(*net, button);
+            } else {
+                m_device_manager->stopDeviceConnection(serial);
+                device->set_websocket_url("");
+                device->active_p2p = false;
+                device->is_local_transitioned = false;
+            }
+        }
+    }
+}
+#endif
+ 
 //cj_6 Coalesced flush of buffered thumbnail updates: applies all pending thumbnails
 // then refreshes each panel ONCE (was one Refresh() per thumbnail -> O(N²) freeze).
 void QDSPrinterWebView::onThumbFlushTimer(wxTimerEvent& event)
@@ -4532,12 +4637,12 @@ void QDSPrinterWebView::onThumbFlushTimer(wxTimerEvent& event)
     bool applied = false;
     for (const auto& pt : batch) {
         if (pt.device_id != cur_device) {
-            BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] skip refresh: buffered device_id=" << pt.device_id
-                                     << " != m_cur_deviceId=" << cur_device;
+            // BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] skip refresh: buffered device_id=" << pt.device_id
+            //                          << " != m_cur_deviceId=" << cur_device;
             continue;
         }
-        BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] refreshing UI item: device_id=" << cur_device
-                                 << " is_timelapse=" << pt.is_timelapse << " name=" << pt.file_name;
+        // BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] refreshing UI item: device_id=" << cur_device
+        //                          << " is_timelapse=" << pt.is_timelapse << " name=" << pt.file_name;
         if (pt.is_timelapse)
             t_status_page->refreshTimelapseThumbnailItem(pt.file_name, pt.bytes);
         else

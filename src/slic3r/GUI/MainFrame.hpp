@@ -15,6 +15,10 @@
 
 #include <string>
 #include <map>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 #include "GUI_Utils.hpp"
 #include "Event.hpp"
@@ -48,8 +52,6 @@ class Notebook;
 class wxBookCtrlBase;
 class wxProgressDialog;
 
-class NoteBook;
-
 namespace Slic3r {
 
 namespace GUI
@@ -62,6 +64,8 @@ class MainFrame;
 class ParamsDialog;
 class FilamentGroupPopup;
 class DeviceWebPage;
+
+//y
 class QDSPrinterWebView;
 
 
@@ -109,6 +113,7 @@ class MainFrame : public DPIFrame
 #endif
     bool     m_loaded {false};
     wxTimer* m_reset_title_text_colour_timer{ nullptr };
+    wxString m_title_cache;  // last value applied by update_title(), avoids redundant SetTitle
 
     wxString    m_qs_last_input_file = wxEmptyString;
     wxString    m_qs_last_output_file = wxEmptyString;
@@ -118,8 +123,6 @@ class MainFrame : public DPIFrame
     //wxMenu* publishMenu{ nullptr };
     wxMenu *    m_calib_menu{nullptr};
     bool        enable_multi_machine{ false };
-    //w13
-    bool  enable_seal{ true };
 
 #if 0
     wxMenuItem* m_menu_item_repeat { nullptr }; // doesn't used now
@@ -175,19 +178,43 @@ class MainFrame : public DPIFrame
 
     struct FileHistory : wxFileHistory
     {
-        FileHistory(int max) : wxFileHistory(max) {}
+        FileHistory(int max) : wxFileHistory(max), m_state(std::make_shared<AsyncState>()) {}
+        ~FileHistory() { m_state->cancel(); }
+
         std::wstring GetThumbnailUrl(int index) const;
 
         virtual void AddFileToHistory(const wxString &file);
         virtual void RemoveFileFromHistory(size_t i);
         size_t FindFileInHistory(const wxString &file);
 
-        void LoadThumbnails();
+        // Reading the thumbnails means opening every recent 3mf, which is too slow to do while
+        // the menu bar is being built. Scan on a worker thread and merge back on the main thread.
+        void LoadThumbnailsAsync();
 
         void SetMaxFiles(int max);
     private:
+        // Main thread only: merge a worker's result back, matching by path rather than by index.
+        void ApplyThumbnails(const std::vector<wxString> &files, const std::vector<std::string> &data);
+
+        // Shared with the thumbnail worker, and outliving this object. The worker takes the lock
+        // only to check the flag and post its result back, never while reading files, so cancelling
+        // waits for at most one CallAfter. That handshake is what keeps the worker from calling
+        // wxGetApp() after wxEntryCleanup() has dropped the app instance.
+        struct AsyncState
+        {
+            std::mutex       mutex;
+            std::atomic_bool cancelled{false};
+
+            void cancel()
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                cancelled = true;
+            }
+        };
+
         std::deque<std::string> m_thumbnails;
         bool m_load_called = false;
+        std::shared_ptr<AsyncState> m_state;
     };
 
     FileHistory m_recent_projects;
@@ -219,6 +246,7 @@ protected:
 
 #ifdef __WIN32__
     WXLRESULT MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam) override;
+    void log_display_message(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam);
 #endif
 
 public:
@@ -228,7 +256,6 @@ public:
     bool get_mac_full_screen() { return m_mac_fullscreen; }
 #endif
     DeviceWebPage* web_device() const { return m_web_device; }
-
     //QDS GUI refactor
     enum TabPosition
     {
@@ -266,9 +293,10 @@ public:
         eSendToPrinterAll    = 6,
         eUploadGcode         = 7,
         eExportAllSlicedFile = 8,
-        ePrintMultiMachine   = 9, 
-        eSendMultiGcode      = 10,    // y11
-        eSendMultiApp        = 11
+        ePrintMultiMachine   = 9,
+        eSendMultiApp        = 10,
+        eSendMultiAppAll     = 11,
+        eSendMultiGcode      = 12    // y11
     };
 
     void update_layout();
@@ -302,6 +330,7 @@ public:
     void        register_win32_callbacks();
     void        init_menubar_as_editor();
     bool        check_qdt_farm_client_installed();
+    bool        check_qdt_farm_client_support_send_all();
     void        init_menubar_as_gcodeviewer();
     void        update_menubar();
     void        update_calibration_button_status();
@@ -367,12 +396,19 @@ public:
     void save_project();
     bool save_project_as(const wxString& filename = wxString());
 
+    // Gate for leaving the project page while it is being edited. Returns true when
+    // the caller may proceed. Returns false when the caller must abort (veto) either
+    // because the user cancelled, or because the answer is still pending - in the
+    // latter case `retry` is invoked once the page reports back.
+    bool confirm_project_page_can_leave(std::function<void()> retry);
+
     void        add_to_recent_projects(const wxString& filename);
     void        get_recent_projects(boost::property_tree::wptree &tree, int images);
     void        open_recent_project(size_t file_id, wxString const & filename);
     void        remove_recent_project(size_t file_id, wxString const &filename);
 
     void        technology_changed();
+
 
     //QDS
     void        load_url(wxString url);
@@ -394,7 +430,8 @@ public:
 
     // QDS. Replace title bar and menu bar with top bar.
     QDTTopbar*            m_topbar{ nullptr };
-    PrintHostQueueDialog* printhost_queue_dlg() { return m_printhost_queue_dlg; }
+    // Lazily constructed; first Show / upload / job-queue bind creates it.
+    PrintHostQueueDialog *printhost_queue_dlg();
     Plater*               m_plater { nullptr };
     //QDS: GUI refactor
     MonitorPanel*         m_monitor{ nullptr };
@@ -402,13 +439,22 @@ public:
     //AuxiliaryPanel*       m_auxiliary{ nullptr };
     MultiMachinePage*     m_multi_machine{ nullptr };
     ProjectPanel*         m_project{ nullptr };
+    // State for confirm_project_page_can_leave(): the page answers the
+    // unsaved-changes query asynchronously, so the verdict is cached for the
+    // replayed attempt and the query timestamp guards against a mute page.
+    bool                  m_project_leave_checked{ false };
+    bool                  m_project_leave_dirty{ false };
+    long long             m_project_leave_query_ms{ 0 };
 
     CalibrationPanel*     m_calibration{ nullptr };
     DeviceWebPage*        m_web_device{ nullptr };
     //w
     FilamentPanel*        m_filament{nullptr};
     WebViewPanel*         m_webview { nullptr };
-    QDSPrinterWebView*       m_printer_view;
+    
+    //y
+    QDSPrinterWebView*       m_printer_view { nullptr };
+    
     wxLogWindow*          m_log_window { nullptr };
     // QDS
     //wxBookCtrlBase*       m_tabpanel { nullptr };
@@ -418,9 +464,11 @@ public:
     ParamsDialog*         m_param_dialog{ nullptr };
     //QDS
     SettingsDialog        m_settings_dialog;
-    DiffPresetDialog      diff_dialog;
+    // DiffPresetDialog deep-copies PresetBundle twice; create on first compare.
+    std::unique_ptr<DiffPresetDialog> m_diff_dialog;
+    DiffPresetDialog &diff_dialog();
     wxWindow*             m_plater_page{ nullptr };
-    PrintHostQueueDialog* m_printhost_queue_dlg;
+    PrintHostQueueDialog* m_printhost_queue_dlg{nullptr};
 
     // QDS
     mutable int m_print_select{ ePrintAll };
@@ -446,6 +494,8 @@ public:
     //QDS
     void update_side_button_style();
     void update_slice_print_status(SlicePrintEventType event, bool can_slice = true, bool can_print = true);
+    void update_helio_button_state();
+
 
     int select_device_page_count{ 0 };
 
@@ -458,6 +508,8 @@ public:
 
 #ifdef __APPLE__
     std::unique_ptr<wxTaskBarIcon> m_taskbar_icon;
+    bool        m_sync_dialog_pending_activate { false };
+    void        on_activate_app_show_sync_dialog(wxActivateEvent& evt);
 #endif // __APPLE__
 
 #ifdef _WIN32

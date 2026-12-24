@@ -14,6 +14,7 @@
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Format/qds_3mf.hpp>
 #include "DeviceCore/DevStorage.h"
+#include "libslic3r/Log.hpp"
 
 #ifdef __WXMSW__
 #include <shellapi.h>
@@ -131,6 +132,7 @@ MediaFilePanel::MediaFilePanel(wxWindow * parent)
     m_storage_tab->SetBackgroundColor(wxColour("#EEEEEE"));
     m_storage_tab->SetBorderColor(wxColour("#EEEEEE"));
     m_storage_tab->SetFont(Label::Body_14);
+    m_storage_tab->SetFitAllItems(true);
     m_storage_tab->SetMinSize({-1, 36 * em_unit(this) / 10});
     m_storage_tab->AppendItem(_L("External"));
     m_storage_tab->AppendItem(_L("Internal"));
@@ -249,7 +251,6 @@ MediaFilePanel::MediaFilePanel(wxWindow * parent)
     Bind(wxEVT_SHOW, onShowHide);
     parent->GetParent()->Bind(wxEVT_SHOW, onShowHide);
 
-    
     m_lan_user = "qdtp";
 }
 
@@ -434,7 +435,7 @@ void MediaFilePanel::UpdateByObj(MachineObject* obj)
                 CallAfter([this, m = e.GetString()] {
                     MessageDialog(this, m, _L("Download failed"), wxOK | wxICON_ERROR).ShowModal();
                 });
-                
+
             NetworkAgent* agent = wxGetApp().getAgent();
             if (result > 1 || result == 0) {
                 json j;
@@ -495,7 +496,6 @@ void MediaFilePanel::Rescale()
 
     auto top_sizer = GetSizer()->GetItem((size_t) 0)->GetSizer();
     top_sizer->SetMinSize({-1, 75 * em_unit(this) / 10});
-
     m_button_video->Rescale();
     m_button_timelapse->Rescale();
     m_button_model->Rescale();
@@ -513,6 +513,7 @@ void MediaFilePanel::Rescale()
     m_button_management->Rescale();
 
     m_image_grid->Rescale();
+    Layout();
 }
 
 void MediaFilePanel::SetSelecting(bool selecting, bool selectall)
@@ -574,7 +575,7 @@ void MediaFilePanel::fetchUrl(boost::weak_ptr<PrinterFileSystem> wfs)
         fs->SetUrl("0");
         return;
     }
-    BOOST_LOG_TRIVIAL(info) << "MediaFilePanel::fetchUrl: " << m_local_proto << m_remote_proto;
+    BOOST_LOG_TRIVIAL(info) << m_local_proto << m_remote_proto;
     m_waiting_support = false;
     NetworkAgent *agent = wxGetApp().getAgent();
     std::string  agent_version = agent ? agent->get_version() : "";
@@ -618,6 +619,7 @@ void MediaFilePanel::fetchUrl(boost::weak_ptr<PrinterFileSystem> wfs)
 #if !QDT_RELEASE_TO_PUBLIC
             BOOST_LOG_TRIVIAL(info) << "MediaFilePanel::fetchUrl: camera_url: " << hide_passwd(url, {"?uid=", "authkey=", "passwd="});
 #endif
+
             CallAfter([=] {
                 boost::shared_ptr fs(wfs.lock());
                 if (!fs || fs != m_image_grid->GetFileSystem()) return;
@@ -691,7 +693,7 @@ void MediaFilePanel::doAction(size_t index, int action)
                     std::istringstream is(data);
                     if (!Slic3r::load_gcode_3mf_from_stream(is, &config, &model, &plate_data_list, &file_version)
                             || plate_data_list.empty()) {
-                        MessageDialog(this, 
+                        MessageDialog(this,
                             _L("Failed to parse model information."),
                             _L("Print"), wxOK).ShowModal();
                         return;
@@ -711,7 +713,7 @@ void MediaFilePanel::doAction(size_t index, int action)
                         wxPostEvent(Slic3r::GUI::wxGetApp().plater(), SimpleEvent(EVT_PRINT_FROM_SDCARD_VIEW));
                     }
                     else {
-                        MessageDialog dlg(this, _L("The .gcode.3mf file contains no G-code data.Please slice it whth QIDI Studio and export a new .gcode.3mf file."), wxEmptyString, wxICON_WARNING | wxOK);
+                        MessageDialog dlg(this, _L("The .gcode.3mf file contains no G-code data. Please slice it with QIDI Studio and export a new .gcode.3mf file."), wxEmptyString, wxICON_WARNING | wxOK);
                         auto res = dlg.ShowModal();
                     }
 
@@ -735,7 +737,8 @@ void MediaFilePanel::doAction(size_t index, int action)
                     SHELLEXECUTEINFO info{sizeof(info), 0, NULL, NULL, wfile.c_str(), L"", SW_HIDE};
                     ::ShellExecuteEx(&info);
 #elif __APPLE__
-                    wxShell("open " + file.local_path);
+                    const char *argv[] = { "open", file.local_path.data(), nullptr };
+                    ::wxExecute(const_cast<char **>(argv), wxEXEC_ASYNC, nullptr, nullptr);
 #else
                     // Create non-const copies of the strings to avoid const_cast
                     // wxExecute may modify the argv array, so we need non-const storage

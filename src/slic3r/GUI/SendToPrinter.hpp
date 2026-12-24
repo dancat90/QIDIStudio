@@ -1,4 +1,4 @@
-#ifndef slic3r_GUI_SendToSDcard_hpp_
+﻿#ifndef slic3r_GUI_SendToSDcard_hpp_
 #define slic3r_GUI_SendToSDcard_hpp_
 
 #include <wx/wx.h>
@@ -38,18 +38,23 @@
 #include "Widgets/ScrolledWindow.hpp"
 #include <wx/simplebook.h>
 #include <wx/hashmap.h>
-#include <thread>
+#include "Widgets/AnimaController.hpp"
+
+//y87
+#include "Widgets/SwitchButton.hpp"
 #include <atomic>
 #include <memory>
-#include "Widgets/AnimaController.hpp"
+#include <thread>
+
 
 namespace Slic3r {
 class FileTransferTunnel;
 class FileTransferJob;
 
 namespace GUI {
-    
-#define SELECT_MACHINE_DIALOG_BUTTON_SIZE wxSize(FromDIP(57), FromDIP(32))
+
+    //y87
+class QDSDevice;
 
 class SendToPrinterDialog : public DPIDialog
 {
@@ -120,13 +125,11 @@ private:
     wxBoxSizer*                         sizer_thumbnail;
     wxBoxSizer*                         m_sizer_scrollable_region;
     wxBoxSizer*                         m_sizer_main;
-
     wxStaticText*                       m_file_name;
     PrintDialogStatus                   m_print_status{ PrintStatusInit };
     AnimaIcon *                         m_animaicon{nullptr};
 
     std::shared_ptr<SendJob>            m_send_job{nullptr};
-    std::vector<wxString>               m_bedtype_list;
     std::map<std::string, ::CheckBox*>  m_checkbox_list;
     std::vector<MachineObject*>         m_list;
     wxColour                            m_colour_def_color{ wxColour(255, 255, 255) };
@@ -143,6 +146,14 @@ private:
     bool                                m_waiting_support{ false };
     bool                                m_waiting_enable{ false };
     std::vector<std::string>            m_ability_list;
+
+    //y87
+    bool                                m_isNetMode{ false };
+    wxPanel*                            m_switch_panel{ nullptr };
+    SwitchButton*                       m_switch_button{ nullptr };
+    wxCheckBox*                         m_isSwitch{ nullptr };
+    std::thread                         m_upload_thread;
+    std::shared_ptr<std::atomic<bool>>  m_upload_cancel{ std::make_shared<std::atomic<bool>>(false) };
 
 public:
     enum {
@@ -178,27 +189,8 @@ private:
     std::unique_ptr<FileTransferTunnel> m_filetransfer_tunnel;
     std::unique_ptr<FileTransferJob>    m_filetransfer_mediability_job;
     std::unique_ptr<FileTransferJob>    m_filetransfer_uploadfile_job;
-
-    //y84
-    std::thread                            m_p2p_upload_thread;
-    std::shared_ptr<std::atomic<bool>>     m_p2p_cancel = std::make_shared<std::atomic<bool>>(false);
-    
     wxDateTime                          m_last_refresh_time;
 
-    // y16
-    std::vector<Machine_info>               machine_list_local;
-    std::vector<Machine_info>               machine_list_link;
-    std::string                             machine_name;
-    std::string                             machine_url;
-    std::string                             machine_ip;
-    std::string                             machine_apikey;
-    bool                                    m_isNetMode = false;
-    std::string                             preset_typename_normalized;
-    std::string                             preset_typename;
-    wxCheckBox*                             m_isSwitch{ nullptr };
-    SwitchButton*                           m_switch_button{ nullptr };
-    wxHyperlinkCtrl*                        m_hyperlink{ nullptr };
-   
 public:
     SendToPrinterDialog(Plater *plater = nullptr);
     ~SendToPrinterDialog();
@@ -249,20 +241,26 @@ private:
     void OnConnection(bool is_success, int error_code, std::string error_msg);
     void CreateMediaAbilityJob();
     void CreateUploadFileJob(const std::string &path, const std::string &name);
+    // Imported file (.gcode / .gcode.3mf) -> original path; sliced -> exported print 3mf.
+    std::string get_send_file_path();
+    // Destination name: imported file keeps its original basename; sliced -> project + .gcode.3mf.
+    std::string get_send_file_name();
     void ChangeConnectMethod();
     void UploadFileProgressCallback(int progress);
     void UploadFileRessultCallback(int res, int resp_ec, std::string json_res, std::vector<std::byte> bin_res);
     void Reset();
 
-    // y16
-    std::string NormalizeVendor(const std::string& str);
-
-    //y58
-    void start_to_send(PrintHostJob upload_job);
-
-    //y84
-    void start_to_send_p2p(const std::string &source_path, const std::string &remote_name, bool is_3mf);
+    //y87
+    /*Local devices (and maker devices already transitioned to local): HTTP upload.*/
+    void start_to_send_http(const std::string &path, const std::string &name, bool is_3mf);
+    /*Maker devices: P2P upload.*/
+    void start_to_send_p2p(const std::string &path, const std::string &name, bool is_3mf);
+    /*true => the selected printer has to be reached over P2P (maker device not on LAN).*/
+    bool send_use_p2p(std::shared_ptr<QDSDevice> *out_device);
+    /*Ask the running upload worker to stop; it is detached, so this never blocks.*/
+    void stop_upload();
 };
+
 
 wxDECLARE_EVENT(EVT_CLEAR_IPADDRESS, wxCommandEvent);
 }

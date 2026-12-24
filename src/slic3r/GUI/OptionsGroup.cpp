@@ -1,4 +1,4 @@
-#include "OptionsGroup.hpp"
+﻿#include "OptionsGroup.hpp"
 #include "ConfigExceptions.hpp"
 #include "Plater.hpp"
 #include "GUI_App.hpp"
@@ -17,11 +17,12 @@
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/AppConfig.hpp"
 #include "I18N.hpp"
+#include "libslic3r/Log.hpp"
 
 namespace Slic3r { namespace GUI {
 
-	// QDS: new layout
-	constexpr int titleWidth = 20;
+// QDS: new layout
+constexpr int titleWidth = 20;
 
 const t_field& OptionsGroup::build_field(const Option& opt) {
     return build_field(opt.opt_id, opt.opt);
@@ -70,6 +71,13 @@ const t_field& OptionsGroup::build_field(const t_config_option_key& id, const Co
 			case coPercent:
 			case coPercents:
 			case coString:
+                //dk14 Use four-part input for ipv4-marked fields,others use TextCtrl
+                if(opt.gui_flags == "ipv4")
+                    m_fields.emplace(id, Field::Create<IPCtrl>(this->ctrl_parent(), opt, id));
+                else
+                    m_fields.emplace(id, TextCtrl::Create<TextCtrl>(this->ctrl_parent(), opt, id));
+                break;
+
 			case coStrings:
                 m_fields.emplace(id, TextCtrl::Create<TextCtrl>(this->ctrl_parent(), opt, id));
                 break;
@@ -108,6 +116,7 @@ const t_field& OptionsGroup::build_field(const t_config_option_key& id, const Co
 				this->on_kill_focus(opt_id);
 	};
     field->m_parent = parent();
+    field->m_reserve_warning_icon = reserve_warning_icons;
 
 	field->m_back_to_initial_value = [this](std::string opt_id) {
 		if (!m_disabled)
@@ -117,6 +126,11 @@ const t_field& OptionsGroup::build_field(const t_config_option_key& id, const Co
 		if (!this->m_disabled)
 			this->back_to_sys_value(opt_id);
 	};
+    if (m_on_out_of_range)
+        field->m_on_out_of_range = [this](const t_config_option_key &opt_id, long entered) {
+            if (!m_disabled)
+                m_on_out_of_range(opt_id, entered);
+        };
 
 	// assign function objects for callbacks, etc.
     return field;
@@ -201,12 +215,30 @@ void OptionsGroup::show_field(const t_config_option_key& opt_key, bool show/* = 
     const size_t cols = (size_t)m_grid_sizer->GetCols();
     const size_t rows = (size_t)m_grid_sizer->GetEffectiveRowsCount();
 
+    auto show_row = [this, show, cols, win_item](wxSizerItem* item, size_t row_shift) {
+        // check if item contanes required win
+        if (!item->IsWindow() || item != win_item)
+            return false;
+        // show/hide hole line contanes this window
+        for (size_t i = 0; i < cols; ++i)
+            m_grid_sizer->Show(row_shift + i, show);
+        return true;
+    };
+
     size_t row_shift = 0;
     for (size_t j = 0; j < rows; ++j) {
         for (size_t i = 0; i < cols; ++i) {
             wxSizerItem* item = m_grid_sizer->GetItem(row_shift + i);
             if (!item)
                 continue;
+            //y
+            // if (item->IsSizer()) {
+            //     for (wxSizerItem* child_item : item->GetSizer()->GetChildren())
+            //         if (show_row(child_item, row_shift))
+            //             return;
+            // }
+            // else if (show_row(item, row_shift))
+            //     return;
             if (show_field_match_and_apply(m_grid_sizer, win_item, item, row_shift, cols, show))
                 return;
         }
@@ -503,7 +535,9 @@ bool OptionsGroup::activate(std::function<void()> throw_if_canceled/* = [](){}*/
 			wxStaticBox * stb = new wxStaticBox(m_parent, wxID_ANY, _(title));
 			if (!wxOSX) stb->SetBackgroundStyle(wxBG_STYLE_PAINT);
             stb->SetBackgroundColour(m_parent->GetBackgroundColour());
+            //y
             stb->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#323A3C")));
+			
 			stb->SetFont(wxOSX ? wxGetApp().normal_font() : wxGetApp().bold_font());
 			wxGetApp().UpdateDarkUI(stb);
 			// QDS: new layout
@@ -514,7 +548,9 @@ bool OptionsGroup::activate(std::function<void()> throw_if_canceled/* = [](){}*/
 			// QDS: new layout
 			::StaticLine* stl = new ::StaticLine(m_parent, false, _(title), icon);
             stl->SetFont(Label::Head_14);
+            //y
             stl->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#262E30")));
+            
             sizer = new wxBoxSizer(wxVERTICAL);
             if (title.IsEmpty()) {
                 stl->Hide();
@@ -641,7 +677,7 @@ void OptionsGroup::on_change_OG(const t_config_option_key& opt_id, const boost::
 Option ConfigOptionsGroup::get_option(const std::string& opt_key, int opt_index /*= -1*/)
 {
 	if (!m_config->has(opt_key)) {
-		std::cerr << "No " << opt_key << " in ConfigOptionsGroup config.\n";
+		BOOST_LOG_TRIVIAL(error) << "No " << opt_key << " in ConfigOptionsGroup config.";
 	}
 
 	std::string opt_id = opt_index == -1 ? opt_key : opt_key + "#" + std::to_string(opt_index);
@@ -691,6 +727,8 @@ void ConfigOptionsGroup::on_change_OG(const t_config_option_key& opt_id, const b
 	}
 
 	OptionsGroup::on_change_OG(opt_id, value);
+    if (custom_ctrl)
+        custom_ctrl->refresh_nozzle_mirror_values(opt_id);
 }
 
 void ConfigOptionsGroup::back_to_initial_value(const std::string& opt_key)
@@ -834,6 +872,8 @@ void ConfigOptionsGroup::reload_config()
             this->set_value(opt_id, config_value(opt_key, opt_index, option.gui_flags == "serialized"));
         }
 	}
+    if (custom_ctrl)
+        custom_ctrl->refresh_nozzle_mirror_values();
 }
 
 void ConfigOptionsGroup::Hide()
@@ -1017,7 +1057,8 @@ boost::any ConfigOptionsGroup::config_value(const std::string& opt_key, int opt_
 	}
 	else {
 //		return opt_index == -1 ? m_config->get(opt_key) : m_config->get_at(opt_key, opt_index);
-		return get_config_value(*m_config, opt_key, opt_index);
+		const DynamicPrintConfig *redirect = m_redirect_config ? m_redirect_config(opt_key) : nullptr;
+		return get_config_value(redirect ? *redirect : *m_config, opt_key, opt_index);
 	}
 }
 
@@ -1119,7 +1160,7 @@ boost::any ConfigOptionsGroup::get_config_value(const DynamicPrintConfig& config
     }
     case coPercent: {
         double val = config.option<ConfigOptionPercent>(opt_key2)->value;
-        text_value = wxString::Format(_T("%i"), int(val));
+        text_value = wxString::Format(_T("%.1f"), val);
         ret = text_value;// += "%";
     }
                   break;
@@ -1388,6 +1429,10 @@ std::pair<OG_CustomCtrl*, bool*> ConfigOptionsGroup::get_custom_ctrl_with_blinki
 void ConfigOptionsGroup::change_opt_value(const t_config_option_key& opt_key, const boost::any& value, int opt_index /*= 0*/)
 
 {
+	if (DynamicPrintConfig *redirect = m_redirect_config ? m_redirect_config(opt_key) : nullptr) {
+		Slic3r::GUI::change_opt_value(*redirect, opt_key, value, opt_index);
+		return;
+	}
 	Slic3r::GUI::change_opt_value(const_cast<DynamicPrintConfig&>(*m_config), opt_key, value, opt_index);
 	if (m_modelconfig)
 		m_modelconfig->touch();

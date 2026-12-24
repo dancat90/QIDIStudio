@@ -4,6 +4,10 @@
 #include "MsgDialog.hpp"
 #include "QDTUtil.hpp"
 
+#include "DeviceCore/DevManager.h"
+#include "DeviceCore/DevNozzleRack.h"
+#include "libslic3r/Log.hpp"
+
 namespace Slic3r { namespace GUI {
 
 wxDEFINE_EVENT(EVT_CALI_ACTION, wxCommandEvent);

@@ -10,7 +10,6 @@
 #include "libslic3r/Config.hpp"
 
 #include "boost/nowide/convert.hpp"
-#include <boost/log/trivial.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <iostream>
 #include <unordered_map>
@@ -18,6 +17,7 @@
 #include <errno.h>
 #include <optional>
 #include <cstdint>
+#include "libslic3r/Log.hpp"
 
 #ifdef _WIN32
 #include <strsafe.h>
@@ -164,9 +164,9 @@ namespace instance_check_internal
 		fl.l_len = 1;
 
         if (! boost::filesystem::is_directory(path)) {
-            BOOST_LOG_TRIVIAL(debug) << "get_lock(): datadir does not exist yet, creating...";
+            BOOST_LOG_TRIVIAL(debug) << "datadir does not exist yet, creating...";
             if (! boost::filesystem::create_directories(path))
-                BOOST_LOG_TRIVIAL(debug) << "get_lock(): unable to create datadir !!!";
+                BOOST_LOG_TRIVIAL(debug) << "unable to create datadir !!!";
         }
 
 		if ((fdlock = open(dest_dir.c_str(), O_WRONLY | O_CREAT, 0666)) == -1) {
@@ -239,7 +239,7 @@ namespace instance_check_internal
 			std::string		interface_name = "com.qiditech.QIDIStudio.InstanceCheck.Object" + version;
 			std::string   	method_name = "AnotherInstance";
 			//std::string		object_name = "/com/prusa3d/prusaslicer/InstanceCheck";
-			std::string		object_name = "/com/QIDITech/QIDIStudio/InstanceCheck/Object" + version;
+			std::string		object_name = "/com/qiditech/QIDIStudio/InstanceCheck/Object" + version;
 
 
 			// initialise the error value
@@ -287,7 +287,7 @@ namespace instance_check_internal
 			}
 			dbus_connection_flush(conn);
 
-			// BOOST_LOG_TRIVIAL(trace) << "DBus message sent.";
+			BOOST_LOG_TRIVIAL(trace) << "DBus message sent.";
 
 			// free the message and close the connection
 			dbus_message_unref(msg);
@@ -320,6 +320,7 @@ bool instance_check(int argc, char** argv, bool app_config_single_instance)
 				appimage_env_valid = true;
 			}
 		} catch (std::exception &) {
+			BOOST_LOG_TRIVIAL(warning) << current_exception_message();
 		}
 		if (! appimage_env_valid)
 			BOOST_LOG_TRIVIAL(error) << "APPIMAGE environment variable was set, but it does not point to a valid file: " << appimage_env;
@@ -560,7 +561,7 @@ namespace MessageHandlerDBusInternal
 	    dbus_error_init(&err);
 	    dbus_message_get_args(request, &err, DBUS_TYPE_STRING, &text, DBUS_TYPE_INVALID);
 	    if (dbus_error_is_set(&err)) {
-	    	// BOOST_LOG_TRIVIAL(trace) << "Dbus method AnotherInstance received with wrong arguments.";
+	    	BOOST_LOG_TRIVIAL(trace) << "Dbus method AnotherInstance received with wrong arguments.";
 	    	dbus_error_free(&err);
 	        return;
 	    }
@@ -576,8 +577,8 @@ namespace MessageHandlerDBusInternal
 	{
 		const char* interface_name = dbus_message_get_interface(message);
 	    const char* member_name    = dbus_message_get_member(message);
-	    std::string our_interface  = "com.QIDITech.QIDIStudio.InstanceCheck.Object" + wxGetApp().get_instance_hash_string();
-	    // BOOST_LOG_TRIVIAL(trace) << "DBus message received: interface: " << interface_name << ", member: " << member_name;
+	    std::string our_interface  = "com.qiditech.QIDIStudio.InstanceCheck.Object" + wxGetApp().get_instance_hash_string();
+	    BOOST_LOG_TRIVIAL(trace) << "DBus message received: interface: " << interface_name << ", member: " << member_name;
 	    if (0 == strcmp("org.freedesktop.DBus.Introspectable", interface_name) && 0 == strcmp("Introspect", member_name)) {
 	        respond_to_introspect(connection, message);
 	        return DBUS_HANDLER_RESULT_HANDLED;
@@ -596,8 +597,8 @@ void OtherInstanceMessageHandler::listen()
     int 				 name_req_val;
     DBusObjectPathVTable vtable;
     std::string 		 instance_hash  = wxGetApp().get_instance_hash_string();
-	std::string			 interface_name = "com.QIDITech.QIDIStudio.InstanceCheck.Object" + instance_hash;
-    std::string			 object_name 	= "/com/QIDITech/QIDIStudio/InstanceCheck/Object" + instance_hash;
+    std::string			 interface_name = "com.qiditech.QIDIStudio.InstanceCheck.Object" + instance_hash;
+    std::string			 object_name 	= "/com/qiditech/QIDIStudio/InstanceCheck/Object" + instance_hash;
 
     //BOOST_LOG_TRIVIAL(debug) << "init dbus listen " << interface_name << " " << object_name;
     dbus_error_init(&err);
@@ -645,7 +646,7 @@ void OtherInstanceMessageHandler::listen()
 		return;
 	}
 
-	// BOOST_LOG_TRIVIAL(trace) << "Dbus object "<< object_name <<" registered. Starting listening for messages.";
+	BOOST_LOG_TRIVIAL(trace) << "Dbus object "<< object_name <<" registered. Starting listening for messages.";
 
 	for (;;) {
 		// Wait for 1 second

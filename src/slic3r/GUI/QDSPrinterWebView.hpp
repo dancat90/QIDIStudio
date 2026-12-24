@@ -2,6 +2,8 @@
 #define slic3r_QDSPrinterWebView_hpp_
 
 
+#include <unordered_map>
+#include <condition_variable>
 #include "wx/artprov.h"
 #include "wx/cmdline.h"
 #include "wx/notifmsg.h"
@@ -51,6 +53,8 @@
 #include <atomic>
 #include <memory>
 #include <functional>
+//dk14
+#include "nlohmann/json_fwd.hpp"
 //cj_3
 #include <chrono>
 #include <thread>
@@ -179,6 +183,9 @@ public:
 #endif
 
     void DeleteNetButton();
+    //y87
+    void RemoveAllDevices();
+    
     void                        RefreshButton();
     void SetUpdateHandler(const std::function<void(wxCommandEvent &)> &handler) { m_handlerl = handler; }
     void SetPresetChanged(bool status);
@@ -287,8 +294,6 @@ private:
     //cj_5
     void ResetStatusPanel();
     //cj_5
-    void ApplyDeviceDataToStatusPanel(const std::string& device_id, std::shared_ptr<QDSDevice> device);
-    //cj_5
     void RefreshStatusFileLists(const std::shared_ptr<QDSDevice>& device);
     //cj_5
     wxWindow* GetStatusDialogParent() const;
@@ -320,7 +325,6 @@ private:
 	void updateDeviceButton(const std::string& device_id, std::string new_status);
 	//cj_3 删除线上按钮前从 m_device_id_to_button 移除，避免悬空指针
 	void removeDeviceButtonMapEntriesForButtons(const std::vector<DeviceButton*>& buttons);
-	void updateDeviceParameter(const std::string& device_id);
 	void InitDeviceManager();
 	void initEventToTaskPath();
 	void bindTaskHandle();
@@ -332,6 +336,11 @@ private:
     void applyNetSectionExpand(bool expand);
 //y84
     void emitTaskDispatchResult(PrinterTaskType task_type, const PrinterTaskResult& result);
+//dk14
+    bool sendTask(PrinterTask& task);
+    void applyCommandWaiting(const PrinterTask& task, bool enter);
+    void onCommandAck(const std::string& device_id, const nlohmann::json& ack);
+    void clearPendingCommands();
     //cj_3
     void showLoadingOverlay();
     void hideLoadingOverlay();
@@ -339,9 +348,15 @@ private:
     //cj_3
     void resetProgressWatchdogHeartbeat();
     void onProgressWatchdogTimer(wxTimerEvent& event);
-    //y83 Coalesced, bounded-rate status refresh (UI thread)
-    void requestStatusRefresh(const std::string& device_id);
     void onStatusRefreshTimer(wxTimerEvent& event);
+    //y86
+    void refreshStatusPageFromMachineObject();
+#if QDT_RELEASE_TO_PUBLIC
+    void startSSDPPatrolThread();   
+    void stopSSDPPatrolThread();
+    void ssdpPatrolLoop();
+    void applySSDPPatrolResult(const std::unordered_map<std::string, LocalDiscoveredDevice>& lan_devices);
+#endif
     //cj_6 Coalesce per-thumbnail UI refreshes into one flush per timer tick
     void onThumbFlushTimer(wxTimerEvent& event);
 
@@ -412,6 +427,8 @@ private:
     std::shared_ptr<Http> m_file_list_request;
     
     std::unique_ptr<PrinterTaskDispatcher> m_task_dispatcher;
+    //dk14 
+    std::unordered_map<std::string, std::pair<PrinterTask, std::chrono::steady_clock::time_point>> m_pending_commands;
 
 #if QDT_RELEASE_TO_PUBLIC
 //y84
@@ -432,7 +449,6 @@ private:
 	bool m_netIsExpand{ true };
 
     //cj_2
-    bool m_isUpdating = false;
     //cj_3 首次打开：init_select_machine 内模拟点击期间不显示遮罩
     bool m_printer_view_bootstrap{ true };
     //cj_3
@@ -444,18 +460,19 @@ private:
 
 //y83
     wxTimer* m_status_refresh_timer { nullptr };
-    std::mutex m_status_refresh_mutex;
-    bool m_status_refresh_pending { false };
-    std::string m_status_refresh_device_id;
     static constexpr int kStatusRefreshIntervalMs = 400;
-    // y85: coalesce rapid box-data renders. During initial box-info loading the
-    // printer pushes a burst of box/AMS status messages; each flip of
-    // box_is_update would otherwise rebuild the whole AMS control + filament
-    // combos on the UI thread every timer tick, freezing the UI until the
-    // stream settles. Throttle the heavy render to at most one per window.
-    static constexpr int kBoxRenderDebounceMs = 600;
-    std::string m_last_box_render_sig;
-    std::chrono::steady_clock::time_point m_last_box_render_time{};
+
+//y86
+    std::chrono::steady_clock::time_point m_last_status_page_refresh {};
+    static constexpr int kStatusPageRefreshIntervalMs = 1000;
+    
+//dk13
+    static constexpr int kSSDPPatrolIntervalMs    = 15000;
+    std::thread                           m_ssdp_patrol_thread;
+    std::mutex                            m_ssdp_patrol_mtx;
+    std::condition_variable               m_ssdp_patrol_cv;
+    std::atomic<bool>                     m_ssdp_patrol_stop { false };
+    std::mutex                            m_net_devices_mutex;
 //y84
     std::string m_list_render_device_id;
     std::string m_rendered_model_sig;

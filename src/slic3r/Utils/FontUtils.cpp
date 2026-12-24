@@ -2,7 +2,7 @@
 //#define STB_TRUETYPE_IMPLEMENTATION
 #include "imgui/imstb_truetype.h"
 #include "libslic3r/Utils.hpp"
-#include <boost/log/trivial.hpp>
+#include "libslic3r/Log.hpp"
 
 #if defined(__APPLE__)
 #include <CoreText/CTFont.h>
@@ -55,11 +55,10 @@ std::string get_file_path(const wxFont &font)
     const wxString &path           = uri.GetPath();
     wxString        path_unescaped = wxURI::Unescape(path);
     std::string     path_str       = path_unescaped.ToUTF8().data();
-    //// BOOST_LOG_TRIVIAL(trace) << "input uri(" << file_uri.c_str() << ") convert to path(" << path.c_str() << ") string(" << path_str << ").";
+    //BOOST_LOG_TRIVIAL(trace) << "input uri(" << file_uri.c_str() << ") convert to path(" << path.c_str() << ") string(" << path_str << ").";
     return path_str;
 }
 #endif // __APPLE__
-
 std::string get_human_readable_name(const wxFont &font)
 {
     if (!font.IsOk()) return "Font is NOT ok.";
@@ -276,7 +275,7 @@ bool can_generate_text_shape_from_font(const stbtt_fontinfo &font_info)
     int           num_verts = stbtt_GetGlyphShape(&font_info, glyph_index, &vertices);
     if (num_verts <= 0)
         return false;
- 
+
     return true;
 }
 
@@ -289,7 +288,7 @@ bool can_generate_text_shape(const std::string& font_name) {
     fontinfo_opt font_info_opt = load_font_info(font->data->data(), 0);
     if (!font_info_opt.has_value())
         return false;
-    
+
     return can_generate_text_shape_from_font(*font_info_opt);
 }
 

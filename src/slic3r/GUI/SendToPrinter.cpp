@@ -1,4 +1,4 @@
-#include "SendToPrinter.hpp"
+﻿#include "SendToPrinter.hpp"
 #include "I18N.hpp"
 
 #include "libslic3r/Utils.hpp"
@@ -25,13 +25,15 @@
 #include "DeviceCore/DevManager.h"
 #include "DeviceCore/DevStorage.h"
 #include "slic3r/Utils/FileTransferUtils.hpp"
-#include "QDSPrinterWebView.hpp"
-#include "OctoPrint.hpp"
+#include "libslic3r/Log.hpp"
 
+//y87
+#include "QDSDeviceManager.hpp"
 #if QDT_RELEASE_TO_PUBLIC
 #include "../QIDI/P2PManager.hpp"
 #endif
-#include <wx/weakref.h>
+#include "slic3r/Utils/PrintHost.hpp"
+
 
 namespace Slic3r {
 namespace GUI {
@@ -71,51 +73,6 @@ static std::string ParseErrorCode(int errorcde)
     auto it = error_messages.find(errorcde);
     if (it != error_messages.end()) { return it->second; }
     return "";
-}
-
-//dk12
-static std::string normalize_send_model_token(const std::string& value)
-{
-    std::string normalized;
-    normalized.reserve(value.size());
-    for (unsigned char c : value) {
-        if (std::isalnum(c))
-            normalized += static_cast<char>(std::tolower(c));
-    }
-    return normalized;
-}
-
-static std::string resolve_send_model_id(PresetBundle* preset_bundle, const std::string& model)
-{
-    if (preset_bundle == nullptr || model.empty())
-        return "";
-
-    Preset& active_printer = preset_bundle->printers.get_edited_preset();
-    return active_printer.get_printer_type_from_preset_name(preset_bundle, model);
-}
-
-static bool is_send_printer_model_compatible(const std::string& device_type)
-{
-    if (device_type.empty() || wxGetApp().preset_bundle == nullptr)
-        return false;
-
-    PresetBundle* preset_bundle = wxGetApp().preset_bundle;
-    Preset& active_printer = preset_bundle->printers.get_edited_preset();
-    const std::string preset_model_id = active_printer.get_printer_type(preset_bundle);
-    const std::string device_model_id = resolve_send_model_id(preset_bundle, device_type);
-
-    if (!preset_model_id.empty() && !device_model_id.empty())
-        return normalize_send_model_token(preset_model_id) == normalize_send_model_token(device_model_id);
-
-    if (!preset_model_id.empty() && normalize_send_model_token(preset_model_id) == normalize_send_model_token(device_type))
-        return true;
-
-    const std::string preset_name = active_printer.get_printer_name(preset_bundle);
-    const std::string lhs = normalize_send_model_token(preset_name.empty() ? preset_model_id : preset_name);
-    const std::string rhs = normalize_send_model_token(device_type);
-    if (lhs.empty() || rhs.empty())
-        return false;
-    return lhs == rhs || lhs.find(rhs) != std::string::npos || rhs.find(lhs) != std::string::npos;
 }
 
 void SendToPrinterDialog::stripWhiteSpace(std::string& str)
@@ -209,8 +166,7 @@ void SendToPrinterDialog::on_rename_enter()
     auto     m_valid_type = Valid;
     wxString info_line;
 
-    //y51
-    const char* unusable_symbols = "#;\'<>:\\|?*\"";
+    const char* unusable_symbols = "<>[]:/\\|?*\"";
 
     const std::string unusable_suffix = PresetCollection::get_suffix_modified(); //"(modified)";
     for (size_t i = 0; i < std::strlen(unusable_symbols); i++) {
@@ -270,11 +226,8 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     SetDoubleBuffered(true);
 #endif //__WINDOWS__
 
-    //y24
-    m_isNetMode = wxGetApp().app_config->get("machine_list_net") == "1";
-    PresetBundle& preset_bundle = *wxGetApp().preset_bundle;
-    preset_typename = preset_bundle.printers.get_edited_preset().get_printer_type(&preset_bundle);
-    preset_typename_normalized = NormalizeVendor(preset_typename);
+    //y87
+    m_isNetMode = wxGetApp().app_config->get_bool("last_sel_machine_is_net");
 
     // bind
     Bind(wxEVT_CLOSE_WINDOW, &SendToPrinterDialog::on_cancel, this);
@@ -346,7 +299,6 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     m_comboBox_printer->Bind(wxEVT_COMBOBOX, &SendToPrinterDialog::on_selection_changed, this);
 
     m_sizer_printer->Add(m_comboBox_printer, 1, wxEXPAND | wxRIGHT, FromDIP(5));
-    // y96
     btn_bg_enable = StateColor(std::pair<wxColour, int>(wxColour(0, 66, 255), StateColor::Pressed), std::pair<wxColour, int>(wxColour(116, 168, 255), StateColor::Hovered),
                                std::pair<wxColour, int>(wxColour(68, 121, 251), StateColor::Normal));
 
@@ -358,76 +310,44 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     m_button_refresh->SetMinSize(SELECT_MACHINE_DIALOG_BUTTON_SIZE);
     m_button_refresh->SetCornerRadius(FromDIP(10));
     m_button_refresh->Bind(wxEVT_BUTTON, &SendToPrinterDialog::on_refresh, this);
+
     m_sizer_printer->Add(m_button_refresh, 0, wxALL | wxLEFT, FromDIP(5));
 
-    // y21
-    wxPanel* switch_button_panel = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBU_LEFT | wxTAB_TRAVERSAL | wxBU_RIGHT);
-    wxBoxSizer* printer_sizer = new wxBoxSizer(wxHORIZONTAL);
-    switch_button_panel->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
-    m_switch_button = new SwitchButton(switch_button_panel);
+    //y87
+    /*Local / Maker(Net) switch + "Switch to Device tab", same layout as the previous version*/
+    m_switch_panel = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBU_LEFT | wxTAB_TRAVERSAL | wxBU_RIGHT);
+    m_switch_panel->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#FFFFFF")));
+    wxBoxSizer *m_sizer_switch = new wxBoxSizer(wxHORIZONTAL);
+    m_switch_button = new SwitchButton(m_switch_panel);
     m_switch_button->SetMaxSize(wxSize(100, 100));
     m_switch_button->SetLabels(_L("Local"), _L("Net"));
     m_switch_button->SetValue(m_isNetMode);
     m_switch_button->Bind(wxEVT_TOGGLEBUTTON, [this](wxCommandEvent& evt) {
-        bool is_checked = evt.GetInt();
-        m_switch_button->SetValue(is_checked);
-        m_isNetMode = is_checked;
-        m_comboBox_printer->SetValue("");
-        m_comboBox_printer->Clear();
-        if (!m_isNetMode)
-        {
-            for (auto machine : machine_list_local)
-            {
-                //y24
-                m_comboBox_printer->Append(from_u8(machine.display_name));
-                if (m_comboBox_printer->GetValue().empty() && is_send_printer_model_compatible(machine.type))
-                {
-                    m_comboBox_printer->SetStringSelection(from_u8(machine.display_name));
-                    wxCommandEvent event(wxEVT_COMBOBOX, m_comboBox_printer->GetId());
-                    event.SetEventObject(m_comboBox_printer);
-                    event.SetString(m_comboBox_printer->GetValue());
-                    m_comboBox_printer->GetEventHandler()->ProcessEvent(event);
-                }   
-            }
+        if (m_is_in_sending_mode) {
+            m_switch_button->SetValue(m_isNetMode);
+            return;
         }
-        else
-        {
-#if QDT_RELEASE_TO_PUBLIC
-            for (auto machine : machine_list_link)
-            {
-                //y24
-                m_comboBox_printer->Append(from_u8(machine.display_name));
-                if (m_comboBox_printer->GetValue().empty() && is_send_printer_model_compatible(machine.type))
-                {
-                    m_comboBox_printer->SetStringSelection(from_u8(machine.display_name));
-                    wxCommandEvent event(wxEVT_COMBOBOX, m_comboBox_printer->GetId());
-                    event.SetEventObject(m_comboBox_printer);
-                    event.SetString(m_comboBox_printer->GetValue());
-                    m_comboBox_printer->GetEventHandler()->ProcessEvent(event);
-                }
-            }
-#endif 
-        }
-        // y27
-        if (m_comboBox_printer->GetValue().empty())
-        {
-            m_button_ensure->Disable();
-            m_button_ensure->SetBackgroundColor(wxColour(0x90, 0x90, 0x90));
-            m_button_ensure->SetBorderColor(wxColour(0x90, 0x90, 0x90));
-        }
+        m_isNetMode = evt.GetInt() != 0;
+        m_switch_button->SetValue(m_isNetMode);
+        wxGetApp().app_config->set_bool("last_sel_machine_is_net", m_isNetMode);
+        //y91 The two modes list different printers. Drop the previous pick first, otherwise
+        //update_user_printer() would keep the device of the mode we just left.
+        m_printer_last_select.clear();
+        // The two modes list different printers, so rebuild the whole list.
+        Reset();
+        update_user_printer();
     });
 
-    m_isSwitch = new wxCheckBox(switch_button_panel, wxID_ANY, _L("Switch to Device tab"), wxDefaultPosition);
-    m_isSwitch->SetValue((wxGetApp().app_config->get("switch to device tab after upload") == "true") ? true : false);
+    m_isSwitch = new wxCheckBox(m_switch_panel, wxID_ANY, _L("Switch to Device tab"), wxDefaultPosition);
+    m_isSwitch->SetValue(wxGetApp().app_config->get("switch to device tab after upload") == "true");
     m_isSwitch->SetForegroundColour(StateColor::darkModeColorFor(wxColour(0, 0, 0)));
-    wxToolTip* switch_tips = new wxToolTip(_L("Switch to Device tab after upload."));
-    m_isSwitch->SetToolTip(switch_tips);
+    m_isSwitch->SetToolTip(new wxToolTip(_L("Switch to Device tab after upload.")));
 
-    printer_sizer->Add(m_switch_button, 0, wxALIGN_CENTER);
-    printer_sizer->AddSpacer(20);
-    printer_sizer->Add(m_isSwitch, 1, wxALIGN_CENTER);
-    switch_button_panel->SetSizer(printer_sizer);
-    switch_button_panel->Layout();
+    m_sizer_switch->Add(m_switch_button, 0, wxALIGN_CENTER, 0);
+    m_sizer_switch->AddSpacer(20);
+    m_sizer_switch->Add(m_isSwitch, 1, wxALIGN_CENTER, 0);
+    m_switch_panel->SetSizer(m_sizer_switch);
+    m_switch_panel->Layout();
 
     /*select storage*/
     m_storage_panel = new wxPanel(this);
@@ -452,7 +372,7 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     /*m_connecting_printer_msg->Hide();*/
     m_connecting_printer_msg->Show();
 
-    std::vector<std::string> list{ "box_rfid_1", "box_rfid_2", "box_rfid_3", "box_rfid_4" };
+    std::vector<std::string> list{"ams_rfid_1", "ams_rfid_2", "ams_rfid_3", "ams_rfid_4"};
     m_animaicon = new AnimaIcon(m_connecting_panel, wxID_ANY, list, "refresh_printer", 100);
     m_sizer_connecting->Add(m_connecting_printer_msg, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
     m_sizer_connecting->Add(m_animaicon, 0, wxALIGN_CENTER_VERTICAL);
@@ -475,30 +395,17 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     wxBoxSizer *m_sizer_pcont   = new wxBoxSizer(wxHORIZONTAL);
 
     m_sizer_prepare->Add(0, 0, 1, wxTOP, FromDIP(22));
-
-    auto hyperlink_sizer = new wxBoxSizer(wxHORIZONTAL);
-    //y36
-    std::string language = wxGetApp().app_config->get("language");
-    wxString    region    = L"en";
-    if (language.find("zh") == 0)
-        region = L"zh";
-    wxString hyperlink_2 = wxString::Format(L"https://wiki.qidi3d.com/%s/software/qidi-studio/troubleshooting/connect-send-problem", region);
-    m_hyperlink = new wxHyperlinkCtrl(m_panel_prepare, wxID_ANY, _L("Click here if you failed to send the print job"), hyperlink_2, wxDefaultPosition, wxDefaultSize, wxHL_DEFAULT_STYLE);
-
-    hyperlink_sizer->Add(m_hyperlink, 0, wxALIGN_CENTER | wxALL, 5);
-    m_sizer_prepare->Add(hyperlink_sizer, 0, wxALIGN_CENTER | wxALL, 5);
-
+    m_sizer_pcont->Add(0, 0, 1, wxEXPAND, 0);
     m_button_ensure = new Button(m_panel_prepare, _L("Send"));
     m_button_ensure->SetBackgroundColor(btn_bg_enable);
     m_button_ensure->SetBorderColor(btn_bg_enable);
     m_button_ensure->SetTextColor(StateColor::darkModeColorFor("#FFFFFE"));
     m_button_ensure->SetSize(SELECT_MACHINE_DIALOG_BUTTON_SIZE);
     m_button_ensure->SetMinSize(SELECT_MACHINE_DIALOG_BUTTON_SIZE);
-    m_button_ensure->SetCornerRadius(12);
+    m_button_ensure->SetCornerRadius(6);
 
     m_button_ensure->Bind(wxEVT_BUTTON, &SendToPrinterDialog::on_ok, this);
-    m_sizer_pcont->Add(0, 0, 1, wxEXPAND, 0);
-    m_sizer_pcont->Add(m_button_ensure, 0, wxRIGHT, 0);
+    m_sizer_pcont->Add(m_button_ensure, 0, wxEXPAND | wxBOTTOM, FromDIP(10));
     m_sizer_prepare->Add(m_sizer_pcont, 0, wxEXPAND, 0);
     m_panel_prepare->SetSizer(m_sizer_prepare);
     m_panel_prepare->Layout();
@@ -522,7 +429,6 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
 
     m_statictext_finish = new wxStaticText(m_panel_finish, wxID_ANY, L("send completed"), wxDefaultPosition, wxDefaultSize, 0);
     m_statictext_finish->Wrap(-1);
-    // y96
     m_statictext_finish->SetForegroundColour(wxColour(68, 121, 251));
     m_sizer_finish_h->Add(m_statictext_finish, 0, wxALIGN_CENTER | wxALL, FromDIP(5));
 
@@ -545,7 +451,6 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     wxBoxSizer* sizer_print_failed_info = new wxBoxSizer(wxVERTICAL);
     m_sw_print_failed_info->SetSizer(sizer_print_failed_info);
 
-
     wxBoxSizer* sizer_error_code = new wxBoxSizer(wxHORIZONTAL);
     wxBoxSizer* sizer_error_desc = new wxBoxSizer(wxHORIZONTAL);
     wxBoxSizer* sizer_extra_info = new wxBoxSizer(wxHORIZONTAL);
@@ -566,7 +471,6 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     sizer_error_code->Add(st_title_error_code, 0, wxALL, 0);
     sizer_error_code->Add(st_title_error_code_doc, 0, wxALL, 0);
     sizer_error_code->Add(m_st_txt_error_code, 0, wxALL, 0);
-
 
     auto st_title_error_desc = new wxStaticText(m_sw_print_failed_info, wxID_ANY, wxT("Error desc"));
     auto st_title_error_desc_doc = new wxStaticText(m_sw_print_failed_info, wxID_ANY, ": ");
@@ -601,7 +505,6 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     sizer_extra_info->Add(st_title_extra_info, 0, wxALL, 0);
     sizer_extra_info->Add(st_title_extra_info_doc, 0, wxALL, 0);
     sizer_extra_info->Add(m_st_txt_extra_info, 0, wxALL, 0);
-
 
     m_link_network_state = new wxHyperlinkCtrl(m_sw_print_failed_info, wxID_ANY,_L("Check the status of current system services"),"");
     m_link_network_state->SetFont(::Label::Body_12);
@@ -724,24 +627,25 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     m_sizer_main->Add(m_rename_switch_panel, 0, wxALIGN_CENTER_HORIZONTAL, 0);
     m_sizer_main->Add(0, 0, 0, wxEXPAND | wxTOP, FromDIP(6));
     m_sizer_main->Add(m_line_materia, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(30));
-    m_sizer_main->Add(0, 0, 0, wxEXPAND | wxTOP, FromDIP(12));
-    m_sizer_main->Add(switch_button_panel, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(30));
+    
+    //y87
+    m_sizer_main->Add(0, 0, 0, wxEXPAND | wxTOP, FromDIP(8));
+    m_sizer_main->Add(m_switch_panel, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(30));
+    
     m_sizer_main->Add(0, 0, 0, wxEXPAND | wxTOP, FromDIP(12));
     m_sizer_main->Add(m_sizer_printer, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(30));
     m_sizer_main->Add(m_storage_panel, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP , FromDIP(8));
     m_sizer_main->Add(0, 0, 0, wxEXPAND | wxTOP, FromDIP(11));
     m_sizer_main->Add(m_statictext_printer_msg, 0, wxALIGN_CENTER_HORIZONTAL, 0);
     m_sizer_main->Add(m_connecting_panel, 0, wxALIGN_CENTER_HORIZONTAL, 0);
-    m_sizer_main->Add(0, 1, 0, wxTOP, FromDIP(10));
+    m_sizer_main->Add(0, 1, 0, wxTOP, FromDIP(22));
     m_sizer_main->Add(m_line_schedule, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(30));
     m_sizer_main->Add(m_simplebook, 0, wxALIGN_CENTER_HORIZONTAL, 0);
     m_sizer_main->Add(m_sw_print_failed_info, 0, wxALIGN_CENTER, 0);
     m_sizer_main->Add(0, 0, 0, wxEXPAND | wxTOP, FromDIP(13));
 
-    m_last_refresh_time = wxDateTime::Now();
+     m_last_refresh_time = wxDateTime::Now();
     show_print_failed_info(false);
-    //y58
-    update_user_printer();
     SetSizer(m_sizer_main);
     Layout();
     Fit();
@@ -870,6 +774,9 @@ void SendToPrinterDialog::prepare_mode()
 {
     m_is_in_sending_mode = false;
     m_comboBox_printer->Enable();
+    //y87
+    if (m_switch_button) m_switch_button->Enable();
+
     if (m_send_job) {
         m_send_job->join();
     }
@@ -967,6 +874,9 @@ void SendToPrinterDialog::on_cancel(wxCloseEvent &event)
         }
     }
 
+    //y87
+    stop_upload();
+
     if (m_task_timer && m_task_timer->IsRunning()) {
         m_task_timer->Stop();
         m_task_timer.reset();
@@ -978,477 +888,246 @@ void SendToPrinterDialog::on_cancel(wxCloseEvent &event)
 
 void SendToPrinterDialog::on_ok(wxCommandEvent &event)
 {
-    bool isSwitch = m_isSwitch->GetValue();
-    if (isSwitch)
-        wxGetApp().app_config->set_bool("switch to device tab after upload", true);
-    else
-        wxGetApp().app_config->set_bool("switch to device tab after upload", false);
+    BOOST_LOG_TRIVIAL(info) << "print_job: on_ok to send !";
 
-    // y16
-    machine_name = into_u8(m_comboBox_printer->GetValue());
+    //y87 remember the "Switch to Device tab" choice - same config key as SelectMachineDialog
+    if (m_isSwitch)
+        wxGetApp().app_config->set_bool("switch to device tab after upload", m_isSwitch->GetValue());
 
-    //y24
-    if (!m_isNetMode)
-    {
-        for (auto machine : machine_list_local)
-        {
-            if (machine.display_name == machine_name)
-            {
-                machine_url = machine.url;
-                machine_ip = machine.ip;
-                machine_apikey = machine.apikey;
-                break;
-            }
-        }
-    }
-    else
-    {
-#if QDT_RELEASE_TO_PUBLIC
-        for (auto machine : machine_list_link)
-        {
-            if (machine.display_name == machine_name)
-            {
-                machine_url = machine.url;
-                machine_ip = machine.ip;
-                machine_apikey = "";
-                break;
-            }
-        }
-#endif 
-    }
-
-    //y58
-    bool qidi_3mf = wxGetApp().preset_bundle->printers.get_edited_preset().config.opt_bool("is_support_3mf");
-
-    Enable_Send_Button(false);
     m_is_canceled = false;
-    //cj_5
-    m_export_3mf_cancel = false;
-    fs::path output_path(m_plater->model().get_backup_path());
+    Enable_Send_Button(false);
+    if (m_is_in_sending_mode)
+        return;
+
+    int result = 0;
+    if (m_printer_last_select.empty()) {
+        return;
+    }
+
+    DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
+    if (!dev) return;
+
+    MachineObject *obj_ = dev->get_selected_machine();
+
+    if (obj_ == nullptr) {
+        m_printer_last_select = "";
+        m_comboBox_printer->SetTextLabel("");
+        return;
+    }
+    assert(obj_->get_dev_id() == m_printer_last_select);
+
+    BOOST_LOG_TRIVIAL(info) << "print_job: for send task, current " << KV(log_key::dev_id, m_printer_last_select) << std::endl;
     show_status(PrintDialogStatus::PrintStatusSending);
-    output_path += "/temp_file";
-    std::string upload_file_name = into_u8(m_current_project_name);
 
     m_status_bar->reset();
     m_status_bar->set_prog_block();
     m_status_bar->set_cancel_callback_fina([this]() {
+        BOOST_LOG_TRIVIAL(info) << "print_job: enter canceled";
+        if (m_send_job) {
+            if (m_send_job->is_running()) {
+                BOOST_LOG_TRIVIAL(info) << "send_job: canceled";
+                m_send_job->cancel();
+            }
+            m_send_job->join();
+        }
+
+        if (m_task_timer && m_task_timer->IsRunning()) {
+            m_task_timer->Stop();
+            m_task_timer.reset();
+        }
+
+        if (m_filetransfer_uploadfile_job) {
+            m_filetransfer_uploadfile_job->cancel();
+            m_filetransfer_uploadfile_job.reset();
+            m_filetransfer_uploadfile_job = nullptr;
+        }
+
+        //y87
+        stop_upload();
+
         m_is_canceled = true;
         wxCommandEvent* event = new wxCommandEvent(EVT_PRINT_JOB_CANCEL);
         wxQueueEvent(this, event);
-        });
-    
+    });
+
     if (m_is_canceled) {
         BOOST_LOG_TRIVIAL(info) << "send_job: m_is_canceled";
         //m_status_bar->set_status_text(task_canceled_text);
         return;
     }
+
+    // enter sending mode
     sending_mode();
 
-    wxString msg = _L("Preparing print job");
-    m_status_bar->update_status(msg, m_is_canceled, 0, true);
+    if (wxGetApp().plater()->using_exported_file() || wxGetApp().plater()->only_gcode_mode()) {
+        m_plater->set_print_job_plate_idx(m_print_plate_idx);
+        result = 0;
+    }
+     else {
+         result = m_plater->send_gcode(m_print_plate_idx, [this](int export_stage, int current, int total, bool &cancel) {
+             if (this->m_is_canceled) return;
+             bool     cancelled = false;
+             wxString msg       = _L("Preparing print job");
+             m_status_bar->update_status(msg, cancelled, 10, true);
+             m_export_3mf_cancel = cancel = cancelled;
+         });
+     }
 
-    if (qidi_3mf) {
-        upload_file_name += ".gcode.3mf";
-        //cj_5
-        // Reuse Plater packaging so imported gcode 3mf files keep their original slice info.
-        int result = m_plater->send_gcode(m_print_plate_idx, [this](int export_stage, int current, int total, bool& cancel) {
-            if (this->m_is_canceled)
+    if (m_is_canceled || m_export_3mf_cancel) {
+        BOOST_LOG_TRIVIAL(info) << "send progress 10";
+        BOOST_LOG_TRIVIAL(info) << "send_job: m_export_3mf_cancel or m_is_canceled";
+        //m_status_bar->set_status_text(task_canceled_text);
+        return;
+    }
+
+    if (result < 0) {
+        BOOST_LOG_TRIVIAL(info) << "Abnormal print file data. Please slice again";
+        wxString msg = _L("Abnormal print file data. Please slice again");
+        m_status_bar->set_status_text(msg);
+        return;
+    }
+
+    // export config 3mf if needed
+    if(!wxGetApp().plater()->using_exported_file() && !wxGetApp().plater()->only_gcode_mode() && !obj_->is_lan_mode_printer()) {
+            result = m_plater->export_config_3mf(m_print_plate_idx);
+            if (result < 0) {
+                 BOOST_LOG_TRIVIAL(info) << "export_config_3mf failed, result = " << result;
                 return;
-
-            bool cancelled = false;
-            wxString msg = _L("Preparing print job");
-            m_status_bar->update_status(msg, cancelled, 10, true);
-            m_export_3mf_cancel = cancel = cancelled;
-        });
-
-        //cj_5
-        if (m_is_canceled || m_export_3mf_cancel) {
-            BOOST_LOG_TRIVIAL(info) << "send_job: m_export_3mf_cancel or m_is_canceled";
-            return;
+            }
         }
 
-        //cj_5
-        if (result < 0) {
-            wxString msg = _L("Abnormal print file data. Please slice again");
-            m_status_bar->set_status_text(msg);
-            return;
-        }
 
-        //cj_5
-        PrintPrepareData print_data;
-        m_plater->get_print_job_data(&print_data);
-        output_path = print_data._3mf_path;
+    if (m_is_canceled || m_export_3mf_cancel) {
+        BOOST_LOG_TRIVIAL(info) << "send_job: m_export_3mf_cancel or m_is_canceled";
+        //m_status_bar->set_status_text(task_canceled_text);
+        return;
+    }
 
-        //cj_5
-        if (output_path.empty()) {
-            wxString msg = _L("Abnormal print file data. Please slice again");
-            m_status_bar->set_status_text(msg);
-            return;
-        }
+   /* std::string  file_name       = "";
+	auto default_output_file    = wxGetApp().plater()->get_export_gcode_filename(".3mf");
+    if (!default_output_file.empty()) {
+		fs::path default_output_file_path = boost::filesystem::path(default_output_file.c_str());
+		file_name = default_output_file_path.filename().string();
+    }*/
+
+//y87
+    //dk13 Local devices - and maker devices that have already been transitioned to
+    //local - are uploaded over HTTP; the remaining maker devices go through P2P.
+    std::shared_ptr<QDSDevice> send_device;
+    const bool use_p2p = send_use_p2p(&send_device);
+
+    const std::string send_path = get_send_file_path();
+    const std::string send_name = get_send_file_name();
+    const bool        send_is_3mf = boost::iends_with(send_path, ".3mf");
+
+    if (send_path.empty()) {
+        BOOST_LOG_TRIVIAL(error) << "send_job: empty source path";
+        m_status_bar->set_status_text(_L("Abnormal print file data. Please slice again"));
+        return;
+    }
+
+    BOOST_LOG_TRIVIAL(info) << "send_job: transport=" << (use_p2p ? "p2p" : "http")
+                            << ", source=" << send_path << ", name=" << send_name;
+
+    update_print_status_msg(wxEmptyString, false, false);
+
+    if (use_p2p) {
+        start_to_send_p2p(send_path, send_name, send_is_3mf);
     }
     else {
-        if (!boost::iends_with(output_path.string(), ".gcode"))
-        {
-            output_path += ".gcode";
-        }
-        upload_file_name += ".gcode";
-        m_plater->export_gcode(output_path);
+        start_to_send_http(send_path, send_name, send_is_3mf);
     }
 
-    if (m_isNetMode)
+    BOOST_LOG_TRIVIAL(info) << "send_job: send print job";
+//y87
+//y87
+    /* ------------------------------------------------------------------------------------
+       Original implementation, kept for reference only and deliberately disabled.
+
+       It only knew two transports: FileTransferTunnel (brtc / tutk, cmd_type = 5) and
+       SendJob (ftp / cloud print). It is superseded by the dispatch above, which sends
+       local printers - and maker printers that have already been transitioned to local -
+       over HTTP, and the remaining maker printers over P2P.
+
+    if (obj_->is_support_brtc && (m_tcp_try_connect || m_tutk_try_connect))
     {
-        start_to_send_p2p(output_path.string(), upload_file_name, qidi_3mf);
+        update_print_status_msg(wxEmptyString, false, false);
+
+        std::string project_name = get_send_file_name();
+        std::string _3mf_path    = get_send_file_path();
+
+        CreateUploadFileJob(_3mf_path, project_name);
+
+        // time out
+        if (m_task_timer && m_task_timer->IsRunning()) m_task_timer->Stop();
+
+        m_task_timer.reset(new wxTimer());
+        m_task_timer->SetOwner(this);
+
+        this->Bind(wxEVT_TIMER, [this](auto e){
+                show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
+                m_filetransfer_uploadfile_job->cancel();
+                update_print_status_msg(_L("Upload file timeout, please check if the firmware version supports it."), false, true);
+        },m_task_timer->GetId());
+        m_task_timer->StartOnce(timeout_period);
     }
     else
     {
-        DynamicPrintConfig cfg_t;
-        cfg_t.set_key_value("print_host", new ConfigOptionString(machine_url));
-        cfg_t.set_key_value("host_type", new ConfigOptionString("ptfff"));
-        cfg_t.set_key_value("printhost_apikey", new ConfigOptionString(machine_apikey));
-        PrintHostJob upload_job(&cfg_t);
-        upload_job.upload_data.upload_path = upload_file_name;
-        upload_job.upload_data.post_action = PrintHostPostUploadAction::None;
-        upload_job.upload_data.source_path = output_path.string();
-        upload_job.upload_data.is_3mf = qidi_3mf;
-        start_to_send(std::move(upload_job));
+        m_send_job                = std::make_shared<SendJob>(m_status_bar, m_plater, m_printer_last_select);
+        m_send_job->m_dev_ip      = obj_->get_dev_ip();
+        m_send_job->m_access_code = obj_->get_access_code();
+
+
+        BOOST_LOG_TRIVIAL(info) << "send_job: use ftp send job";
+
+
+#if !QDT_RELEASE_TO_PUBLIC
+        m_send_job->m_local_use_ssl_for_ftp  = wxGetApp().app_config->get("enable_ssl_for_ftp") == "true" ? true : false;
+        m_send_job->m_local_use_ssl_for_mqtt = wxGetApp().app_config->get("enable_ssl_for_mqtt") == "true" ? true : false;
+#else
+        m_send_job->m_local_use_ssl_for_ftp  = obj_->local_use_ssl_for_ftp;
+        m_send_job->m_local_use_ssl_for_mqtt = obj_->local_use_ssl_for_mqtt;
+
+#endif
+        m_send_job->connection_type     = obj_->connection_type();
+        m_send_job->cloud_print_only    = true;
+        m_send_job->has_sdcard          = obj_->GetStorage()->get_sdcard_state() == DevStorage::SdcardState::HAS_SDCARD_NORMAL;
+        m_send_job->set_project_name(m_current_project_name.utf8_string());
+
+        enable_prepare_mode = false;
+
+        m_send_job->on_check_ip_address_fail([this, token = std::weak_ptr(m_token)](int result) {
+             CallAfter([token, this] {
+                if (token.expired()) { return; }
+                if (this) {
+                    SendFailedConfirm sfcDlg;
+                    auto res = sfcDlg.ShowModal();
+                    m_status_bar->cancel();
+
+                    if (res == wxYES) {
+                        wxQueueEvent(m_button_ensure, new wxCommandEvent(wxEVT_BUTTON));
+                    } else if (res == wxAPPLY) {
+                        wxCommandEvent *evt = new wxCommandEvent(EVT_CLEAR_IPADDRESS);
+                        wxQueueEvent(this, evt);
+                        wxGetApp().show_ip_address_enter_dialog();
+                    }
+                }
+            });
+        });
+
+        if (obj_->is_lan_mode_printer()) {
+            m_send_job->set_check_mode();
+            m_send_job->check_and_continue();
+            m_send_job->start();
+        } else {
+            m_send_job->start();
+        }
+
     }
-    // BOOST_LOG_TRIVIAL(info) << "print_job: on_ok to send !";
-//     m_is_canceled = false;
-//     Enable_Send_Button(false);
-//     if (m_is_in_sending_mode)
-//         return;
-
-//     int result = 0;
-//     if (m_printer_last_select.empty()) {
-//         return;
-//     }
-
-//     DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
-//     if (!dev) return;
-
-//     MachineObject *obj_ = dev->get_selected_machine();
-
-//     if (obj_ == nullptr) {
-//         m_printer_last_select = "";
-//         m_comboBox_printer->SetTextLabel("");
-//         return;
-//     }
-//     assert(obj_->get_dev_id() == m_printer_last_select);
-
-
-//     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ", print_job: for send task, current printer id =  " <<  QDTCrossTalk::Crosstalk_DevId(m_printer_last_select) << std::endl;
-//     show_status(PrintDialogStatus::PrintStatusSending);
-
-//     m_status_bar->reset();
-//     m_status_bar->set_prog_block();
-//     m_status_bar->set_cancel_callback_fina([this]() {
-//         BOOST_LOG_TRIVIAL(info) << "print_job: enter canceled";
-//         if (m_send_job) {
-//             if (m_send_job->is_running()) {
-//                 BOOST_LOG_TRIVIAL(info) << "send_job: canceled";
-//                 m_send_job->cancel();
-//             }
-//             m_send_job->join();
-//         }
-
-        // if (m_task_timer && m_task_timer->IsRunning()) {
-        //     m_task_timer->Stop();
-        //     m_task_timer.reset();
-        // }
-
-        // if (m_filetransfer_uploadfile_job) {
-        //     m_filetransfer_uploadfile_job->cancel();
-        //     m_filetransfer_uploadfile_job.reset();
-        //     m_filetransfer_uploadfile_job = nullptr;
-//         }
-
-//         m_is_canceled = true;
-//         wxCommandEvent* event = new wxCommandEvent(EVT_PRINT_JOB_CANCEL);
-//         wxQueueEvent(this, event);
-//     });
-
-//     if (m_is_canceled) {
-//         BOOST_LOG_TRIVIAL(info) << "send_job: m_is_canceled";
-//         //m_status_bar->set_status_text(task_canceled_text);
-//         return;
-//     }
-
-//     // enter sending mode
-//     sending_mode();
-
-    // if (wxGetApp().plater()->using_exported_file()) {
-    //     m_plater->set_print_job_plate_idx(m_print_plate_idx);
-    //     result = 0;
-    // }
-    //  else {
-    //      result = m_plater->send_gcode(m_print_plate_idx, [this](int export_stage, int current, int total, bool &cancel) {
-    //          if (this->m_is_canceled) return;
-    //          bool     cancelled = false;
-    //          wxString msg       = _L("Preparing print job");
-    //          m_status_bar->update_status(msg, cancelled, 10, true);
-    //          m_export_3mf_cancel = cancel = cancelled;
-    //      });
-    //  }
-
-//     if (m_is_canceled || m_export_3mf_cancel) {
-        // BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": send progress 10";
-//         BOOST_LOG_TRIVIAL(info) << "send_job: m_export_3mf_cancel or m_is_canceled";
-//         //m_status_bar->set_status_text(task_canceled_text);
-//         return;
-//     }
-
-//     if (result < 0) {
-        // BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": Abnormal print file data. Please slice again";
-//         wxString msg = _L("Abnormal print file data. Please slice again");
-//         m_status_bar->set_status_text(msg);
-//         return;
-//     }
-
-//     // export config 3mf if needed
-    // if(!wxGetApp().plater()->using_exported_file() && !obj_->is_lan_mode_printer()) {
-    //         result = m_plater->export_config_3mf(m_print_plate_idx);
-    //         if (result < 0) {
-    //             BOOST_LOG_TRIVIAL(info) << "export_config_3mf failed, result = " << result;
-    //             return;
-    //         }
-//         }
-
-//     if (m_is_canceled || m_export_3mf_cancel) {
-//         BOOST_LOG_TRIVIAL(info) << "send_job: m_export_3mf_cancel or m_is_canceled";
-//         //m_status_bar->set_status_text(task_canceled_text);
-//         return;
-//     }
-
-//    /* std::string  file_name       = "";
-// 	auto default_output_file    = wxGetApp().plater()->get_export_gcode_filename(".3mf");
-//     if (!default_output_file.empty()) {
-// 		fs::path default_output_file_path = boost::filesystem::path(default_output_file.c_str());
-// 		file_name = default_output_file_path.filename().string();
-//     }*/
-
-    // if (obj_->is_support_brtc && (m_tcp_try_connect || m_tutk_try_connect))
-    // {
-//         update_print_status_msg(wxEmptyString, false, false);
-
-            // PrintPrepareData print_data;
-        // m_plater->get_print_job_data(&print_data);
-        // std::string project_name = m_current_project_name.utf8_string() + ".gcode.3mf";
-
-        // std::string _3mf_path;
-        // if (wxGetApp().plater()->using_exported_file())
-        //     _3mf_path = wxGetApp().plater()->get_3mf_filename();
-        // else
-        //      _3mf_path = print_data._3mf_path.string();
-
-        // CreateUploadFileJob(_3mf_path, project_name);
-
-        // // time out
-        // if (m_task_timer && m_task_timer->IsRunning()) m_task_timer->Stop();
-
-    //     m_task_timer.reset(new wxTimer());
-    //     m_task_timer->SetOwner(this);
-
-    //     this->Bind(wxEVT_TIMER, [this](auto e){
-    //             show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
-    //             m_filetransfer_uploadfile_job->cancel();
-    //             update_print_status_msg(_L("Upload file timeout, please check if the firmware version supports it."), false, true);
-    //     },m_task_timer->GetId());
-    //     m_task_timer->StartOnce(timeout_period);
-    // }
-    // else
-    // {
-//         m_send_job                = std::make_shared<SendJob>(m_status_bar, m_plater, m_printer_last_select);
-//         m_send_job->m_dev_ip      = obj_->get_dev_ip();
-//         m_send_job->m_access_code = obj_->get_access_code();
-
-// #if !QDT_RELEASE_TO_PUBLIC
-//         m_send_job->m_local_use_ssl_for_ftp  = wxGetApp().app_config->get("enable_ssl_for_ftp") == "true" ? true : false;
-//         m_send_job->m_local_use_ssl_for_mqtt = wxGetApp().app_config->get("enable_ssl_for_mqtt") == "true" ? true : false;
-// #else
-//         m_send_job->m_local_use_ssl_for_ftp  = obj_->local_use_ssl_for_ftp;
-//         m_send_job->m_local_use_ssl_for_mqtt = obj_->local_use_ssl_for_mqtt;
-
-// #endif
-//         m_send_job->connection_type     = obj_->connection_type();
-//         m_send_job->cloud_print_only    = true;
-//         m_send_job->has_sdcard          = obj_->GetStorage()->get_sdcard_state() == DevStorage::SdcardState::HAS_SDCARD_NORMAL;
-//         m_send_job->set_project_name(m_current_project_name.utf8_string());
-
-//         enable_prepare_mode = false;
-
-//         m_send_job->on_check_ip_address_fail([this, token = std::weak_ptr(m_token)](int result) {
-//              CallAfter([token, this] {
-//                 if (token.expired()) { return; }
-//                 if (this) {
-//                     SendFailedConfirm sfcDlg;
-//                     auto res = sfcDlg.ShowModal();
-//                     m_status_bar->cancel();
-
-//                     if (res == wxYES) {
-//                         wxQueueEvent(m_button_ensure, new wxCommandEvent(wxEVT_BUTTON));
-//                     } else if (res == wxAPPLY) {
-//                         wxCommandEvent *evt = new wxCommandEvent(EVT_CLEAR_IPADDRESS);
-//                         wxQueueEvent(this, evt);
-//                         wxGetApp().show_ip_address_enter_dialog();
-//                     }
-//                 }
-//             });
-//         });
-
-//         if (obj_->is_lan_mode_printer()) {
-//             m_send_job->set_check_mode();
-//             m_send_job->check_and_continue();
-//             m_send_job->start();
-//         } else {
-//             m_send_job->start();
-//         }
-
-//     }
-
 
     BOOST_LOG_TRIVIAL(info) << "send_job: send print job";
-}
-
-//y58
-void SendToPrinterDialog::start_to_send(PrintHostJob upload_job) {
-
-    bool success = upload_job.printhost->upload(std::move(upload_job.upload_data),
-        [this](Http::Progress progress, bool& cancel) {
-            cancel = m_is_canceled;
-            int gui_progress = progress.ultotal > 0 ? 100 * progress.ulnow / progress.ultotal : 0;
-            OctoPrint::progress_percentage = gui_progress / 100.f;
-            //y62
-            if(gui_progress < 100){
-                wxString msg = _L("Sending...");
-                bool is_undisplay = false;
-                m_status_bar->update_status(msg, is_undisplay, std::floor(10 + gui_progress * 0.9), true);
-            }
-            else{
-                std::vector<std::string> dot = {"..", "....", "......"};
-                for(int i = 0; i < 3; i++){
-                    wxString msg = _L("Waiting for the printer's response") + dot[i];
-                    bool is_undisplay = false;
-                    m_status_bar->update_status(msg, is_undisplay, 100, true);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                }
-            }
-        },
-        [this](wxString error) {
-            show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
-            update_print_status_msg(error, false, true);
-        }
-        );
-
-    if (success)
-    {
-        bool is_switch_to_device = wxGetApp().app_config->get("switch to device tab after upload") == "true" ? true : false;
-        if (is_switch_to_device) {
-            for(int i = 3; i > 0; i--){
-                if(m_is_canceled)
-                    return;
-                wxString msg = wxString::Format(_L("Successfully sent. Will automatically jump to the device page in %s s."), std::to_string(i));
-                m_status_bar->update_status(msg, m_is_canceled, 100, true);
-                std::this_thread::sleep_for(std::chrono::seconds(1));
-            }
-            wxString msg = _L("Switch to device tab...");
-            m_status_bar->update_status(msg, m_is_canceled, 100, true);
-            wxGetApp().mainframe->select_tab(size_t(3));
-        }
-        else{
-            for(int i = 3; i > 0; i--){
-                if(m_is_canceled)
-                    return;
-                wxString msg = wxString::Format(_L("Successfully sent. Close current page in %s s."), std::to_string(i));
-                m_status_bar->update_status(msg, m_is_canceled, 100, true);
-                std::this_thread::sleep_for(std::chrono::seconds(1));
-            }
-        }
-        EndDialog(wxID_CLOSE);
-    }
-}
-
-//y84
-void SendToPrinterDialog::start_to_send_p2p(const std::string &source_path,
-                                            const std::string &remote_name,
-                                            bool is_3mf)
-{
-    BOOST_LOG_TRIVIAL(info) << "P2P upload start, source=" << source_path
-                            << ", remote=" << remote_name << ", is_3mf=" << is_3mf;
-
-    m_p2p_cancel = std::make_shared<std::atomic<bool>>(false);
-    auto cancel_flag = m_p2p_cancel;
-
-    wxWeakRef<SendToPrinterDialog> weakThis(this);
-
-    m_p2p_upload_thread = std::thread([weakThis, cancel_flag,
-                                       source_path, remote_name]() {
-
-        P2PManager::FileTransferOptions opt;
-        opt.cancel = cancel_flag.get();
-        opt.progress = [weakThis](int64_t received, int64_t total) {
-            int gui_progress = total > 0 ? (int)(100 * received / total) : 0;
-            wxGetApp().CallAfter([weakThis, gui_progress]() {
-                if (!weakThis) return;
-                wxString msg = _L("Sending...");
-                bool is_undisplay = false;
-                weakThis->m_status_bar->update_status(msg, is_undisplay,
-                                                      std::floor(10 + gui_progress * 0.9), true);
-            });
-        };
-
-        P2PManager::FileTransferResult res =
-            P2PManager::instance().uploadFile(source_path, remote_name, opt);
-
-        if (res.cancelled) {
-            wxGetApp().CallAfter([weakThis]() {
-                if (!weakThis) return;
-                weakThis->show_status(PrintDialogStatus::PrintStatusSendingCanceled);
-                weakThis->prepare_mode();
-            });
-            return;
-        }
-        if (!res.ok) {
-            wxGetApp().CallAfter([weakThis]() {
-                if (!weakThis) return;
-                weakThis->show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
-                weakThis->update_print_status_msg(_L("File upload failed, please try again."), false, true);
-            });
-            return;
-        }
-
-        bool is_switch_to_device =
-            wxGetApp().app_config->get("switch to device tab after upload") == "true";
-        for (int i = 3; i > 0; i--) {
-            if (cancel_flag->load())
-                break;
-            wxString msg = wxString::Format(
-                _L("Successfully sent. Will automatically jump to the device page in %s s."),
-                std::to_string(i));
-            if (!is_switch_to_device)
-                msg = wxString::Format(
-                    _L("Successfully sent. Close current page in %s s."),
-                    std::to_string(i));
-            wxGetApp().CallAfter([weakThis, msg]() mutable {
-                if (!weakThis) return;
-                weakThis->m_status_bar->update_status(msg, weakThis->m_is_canceled, 100, true);
-            });
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-        }
-        if (is_switch_to_device) {
-            wxGetApp().CallAfter([weakThis]() {
-                if (!weakThis) return;
-                wxString msg = _L("Switch to device tab...");
-                weakThis->m_status_bar->update_status(msg, weakThis->m_is_canceled, 100, true);
-                wxGetApp().mainframe->select_tab(size_t(3));
-            });
-        } else {
-            wxGetApp().CallAfter([weakThis]() {
-                if (!weakThis) return;
-                weakThis->EndDialog(wxID_CLOSE);
-            });
-        }
-    });
-    m_p2p_upload_thread.detach();
+       ------------------------------------------------------------------------------------ */
+//y87
 }
 
 void SendToPrinterDialog::clear_ip_address_config(wxCommandEvent& e)
@@ -1461,25 +1140,24 @@ void SendToPrinterDialog::update_user_machine_list()
 {
     NetworkAgent* m_agent = wxGetApp().getAgent();
     if (m_agent && m_agent->is_user_login()) {
-        //B
-        // boost::thread get_print_info_thread = Slic3r::create_thread([this, token = std::weak_ptr<int>(m_token)] {
-        //     NetworkAgent* agent = wxGetApp().getAgent();
-        //     unsigned int http_code;
-        //     std::string body;
-        //     int result = agent->get_user_print_info(&http_code, &body);
-        //     CallAfter([token, this, result, body] {
-        //         if (token.expired()) {return;}
-        //         if (result == 0) {
-        //             m_print_info = body;
-        //         }
-        //         else {
-        //             m_print_info = "";
-        //         }
-        //         wxCommandEvent event(EVT_UPDATE_USER_MACHINE_LIST);
-        //         event.SetEventObject(this);
-        //         wxPostEvent(this, event);
-        //     });
-        // });
+        boost::thread get_print_info_thread = Slic3r::create_thread([this, token = std::weak_ptr(m_token)] {
+            NetworkAgent* agent = wxGetApp().getAgent();
+            unsigned int http_code;
+            std::string body;
+            int result = agent->get_user_print_info(&http_code, &body);
+            CallAfter([token, this, result, body] {
+                if (token.expired()) {return;}
+                if (result == 0) {
+                    m_print_info = body;
+                }
+                else {
+                    m_print_info = "";
+                }
+                wxCommandEvent event(EVT_UPDATE_USER_MACHINE_LIST);
+                event.SetEventObject(this);
+                wxPostEvent(this, event);
+            });
+        });
     } else {
         wxCommandEvent event(EVT_UPDATE_USER_MACHINE_LIST);
         event.SetEventObject(this);
@@ -1507,7 +1185,6 @@ void SendToPrinterDialog::on_print_job_cancel(wxCommandEvent &evt)
     show_status(PrintDialogStatus::PrintStatusSendingCanceled);
     // enter prepare mode
     prepare_mode();
-    m_is_canceled = true;
 }
 
 std::vector<std::string> SendToPrinterDialog::sort_string(std::vector<std::string> strArray)
@@ -1519,6 +1196,7 @@ std::vector<std::string> SendToPrinterDialog::sort_string(std::vector<std::strin
 
     return outputArray;
 }
+
 
 bool  SendToPrinterDialog::is_timeout()
 {
@@ -1535,136 +1213,101 @@ void  SendToPrinterDialog::reset_timeout()
 
 void SendToPrinterDialog::update_user_printer()
 {
-    // Slic3r::DeviceManager* dev = Slic3r::GUI::wxGetApp().getDeviceManager();
-    // if (!dev) return;
+    Slic3r::DeviceManager* dev = Slic3r::GUI::wxGetApp().getDeviceManager();
+    if (!dev) return;
 
-    // // update user print info
-    // if (!m_print_info.empty()) {
-    //     dev->parse_user_print_info(m_print_info);
-    //     m_print_info = "";
-    // }
+    // update user print info
+    if (!m_print_info.empty()) {
+        dev->parse_user_print_info(m_print_info);
+        m_print_info = "";
+    }
 
-    // // clear machine list
-    // m_list.clear();
-    // m_comboBox_printer->Clear();
-    // std::vector<std::string>              machine_list;
-    // wxArrayString                         machine_list_name;
-    // std::map<std::string, MachineObject*> option_list;
+    // clear machine list
+    m_list.clear();
+    m_comboBox_printer->Clear();
+    std::vector<std::string>              machine_list;
+    wxArrayString                         machine_list_name;
+    std::map<std::string, MachineObject*> option_list;
 
-    // option_list = dev->get_my_machine_list();
+    option_list = dev->get_my_machine_list();
 
-    // // same machine only appear once
-    // for (auto it = option_list.begin(); it != option_list.end(); it++) {
-    //     if (it->second && (it->second->is_online() || it->second->is_connected())) {
-    //         machine_list.push_back(it->second->get_dev_name());
-    //     }
-    // }
-    // machine_list = sort_string(machine_list);
-    // for (auto tt = machine_list.begin(); tt != machine_list.end(); tt++) {
-    //     for (auto it = option_list.begin(); it != option_list.end(); it++) {
-    //         if (it->second->get_dev_name() == *tt) {
-    //             m_list.push_back(it->second);
-    //             wxString dev_name_text = from_u8(it->second->get_dev_name());
-    //             if (it->second->is_lan_mode_printer()) {
-    //                 dev_name_text += "(LAN)";
-    //             }
-    //             machine_list_name.Add(dev_name_text);
-    //             break;
-    //         }
-    //     }
-    // }
+    // same machine only appear once
+    for (auto it = option_list.begin(); it != option_list.end(); it++) {
+        //y87
+        // if (it->second && (it->second->is_online() || it->second->is_connected())) {
+        //     machine_list.push_back(it->second->get_dev_name());
+        // }
+        if (!it->second) continue;
+        //y87 is_lan_mode_printer() == true means a LAN (local) printer, so Local keeps the LAN
+        //ones and Net keeps the maker/cloud ones - same predicate as SelectMachineDialog.
+        if (it->second->is_lan_mode_printer() == m_isNetMode) continue;
+        machine_list.push_back(it->second->get_dev_name());
+    }
+    machine_list = sort_string(machine_list);
+    for (auto tt = machine_list.begin(); tt != machine_list.end(); tt++) {
+        for (auto it = option_list.begin(); it != option_list.end(); it++) {
+            if (it->second->get_dev_name() == *tt) {
+                m_list.push_back(it->second);
+                wxString dev_name_text = from_u8(it->second->get_dev_name());
+                if (it->second->is_lan_mode_printer()) {
+                    dev_name_text += "(LAN)";
+                }
+                machine_list_name.Add(dev_name_text);
+                break;
+            }
+        }
+    }
 
-    // m_comboBox_printer->Set(machine_list_name);
+    m_comboBox_printer->Set(machine_list_name);
 
-    // MachineObject* obj = dev->get_selected_machine();
+    //y87
     // if (obj) {
     //     m_printer_last_select = obj->get_dev_id();
     // } else {
     //     m_printer_last_select = "";
     // }
-
-    // if (m_list.size() > 0) {
-    //     // select a default machine
-    //     if (m_printer_last_select.empty()) {
-    //         m_printer_last_select = m_list[0]->get_dev_id();
-    //         m_comboBox_printer->SetSelection(0);
-    //         wxCommandEvent event(wxEVT_COMBOBOX);
-    //         event.SetEventObject(m_comboBox_printer);
-    //         wxPostEvent(m_comboBox_printer, event);
-    //     }
-    //     for (auto i = 0; i < m_list.size(); i++) {
-    //         if (m_list[i]->get_dev_id() == m_printer_last_select) {
-    //             m_comboBox_printer->SetSelection(i);
-    //             wxCommandEvent event(wxEVT_COMBOBOX);
-    //             event.SetEventObject(m_comboBox_printer);
-    //             wxPostEvent(m_comboBox_printer, event);
-    //         }
-    //     }
-    // }
-    // else {
-    //     m_printer_last_select = "";
-    //     m_comboBox_printer->SetTextLabel("");
-    // }
-
-    // BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "for send task, current printer id =  " << m_printer_last_select << std::endl;
-
-    // y16
-    m_comboBox_printer->Clear();
-    machine_list_local.clear();
-    machine_list_link.clear();
-
-    PresetBundle& preset_bundle = *wxGetApp().preset_bundle;
-    const std::deque<PhysicalPrinter>& ph_printers = preset_bundle.physical_printers();
-    for (size_t i = 0; i < ph_printers.size(); i++)
-    {
-        //y24
-        Machine_info machine;
-        const PhysicalPrinter& py_printer = ph_printers[i];
-        machine.name = py_printer.name;
-        machine.url = py_printer.config.opt_string("print_host");
-        machine.ip = py_printer.config.opt_string("print_host");
-        machine.type = py_printer.config.opt_string("preset_name");
-        machine.display_name = machine.name + " (" + machine.ip + ")";
-        machine.apikey = py_printer.config.opt_string("printhost_apikey");
-        machine_list_local.push_back(machine);
+    auto is_in_current_list = [this](const std::string& dev_id) {
+        for (size_t i = 0; i < m_list.size(); i++) {
+            if (m_list[i]->get_dev_id() == dev_id) return true;
+        }
+        return false;
+    };
+    MachineObject* obj = dev->get_selected_machine();
+    const std::string page_selected = obj ? obj->get_dev_id() : std::string();
+    if (!is_in_current_list(m_printer_last_select)) {
+        if (is_in_current_list(page_selected))
+            m_printer_last_select = page_selected;
+        else
+            m_printer_last_select.clear();
     }
 
-#if QDT_RELEASE_TO_PUBLIC
-    if (wxGetApp().app_config->get("user_token") != "")
-    {
-        auto m_devices = wxGetApp().get_devices();
-        for (const auto& device : m_devices) {
-            //y24
-            Machine_info machine;
-            machine.name = device.device_name;
-            machine.url = device.url;
-            machine.ip = device.local_ip;
-            machine.type = device.machine_type;
-            if (machine.type.empty())
-            {
-                std::size_t found = device.device_name.find('@');
-                if (found != std::string::npos)
-                {
-                    machine.type = device.device_name.substr(found + 1);
+    if (m_list.size() > 0) {
+        // select a default machine
+        if (m_printer_last_select.empty()) {
+            m_printer_last_select = m_list[0]->get_dev_id();
+            m_comboBox_printer->SetSelection(0);
+            wxCommandEvent event(wxEVT_COMBOBOX);
+            event.SetEventObject(m_comboBox_printer);
+            wxPostEvent(m_comboBox_printer, event);
+        }
+        //y87
+        else {
+            for (auto i = 0; i < m_list.size(); i++) {
+                if (m_list[i]->get_dev_id() == m_printer_last_select) {
+                    m_comboBox_printer->SetSelection(i);
+                    wxCommandEvent event(wxEVT_COMBOBOX);
+                    event.SetEventObject(m_comboBox_printer);
+                    wxPostEvent(m_comboBox_printer, event);
                 }
             }
-            machine.display_name = machine.name + " (" + machine.ip + ")";
-            machine.device_id      = device.id;
-            machine.serial_number  = device.serial_number;
-            machine.p2p_license    = device.p2p_license;
-            machine_list_link.push_back(machine);
         }
     }
-#endif
+    else {
+        m_printer_last_select = "";
+        m_comboBox_printer->SetTextLabel("");
+    }
 
-    //y58
-    show_status(PrintDialogStatus::PrintStatusInit);
-
-    m_switch_button->SetValue(m_isNetMode);
-    wxCommandEvent event(wxEVT_TOGGLEBUTTON, m_switch_button->GetId());
-    event.SetEventObject(m_switch_button);
-    event.SetInt(m_switch_button->GetValue());
-    m_switch_button->GetEventHandler()->ProcessEvent(event);
+    BOOST_LOG_TRIVIAL(info) << "for send task, current " << KV(log_key::dev_id, m_printer_last_select) << std::endl;
 }
 
 void SendToPrinterDialog::update_printer_combobox(wxCommandEvent &event)
@@ -1680,176 +1323,91 @@ void SendToPrinterDialog::on_timer(wxTimerEvent &event)
 
 void SendToPrinterDialog::on_selection_changed(wxCommandEvent &event)
 {
-//     /* reset timeout and reading printer info */
-//     //m_status_bar->reset();
-//     timeout_count      = 0;
+    /* reset timeout and reading printer info */
+    //m_status_bar->reset();
+    timeout_count      = 0;
 
-//     auto selection = m_comboBox_printer->GetSelection();
-//     DeviceManager* dev = Slic3r::GUI::wxGetApp().getDeviceManager();
-//     if (!dev) return;
+    auto selection = m_comboBox_printer->GetSelection();
+    DeviceManager* dev = Slic3r::GUI::wxGetApp().getDeviceManager();
+    if (!dev) return;
 
-    // Reset();
-//     MachineObject* obj = nullptr;
-//     for (int i = 0; i < m_list.size(); i++) {
-//         if (i == selection) {
-//             m_printer_last_select = m_list[i]->get_dev_id();
-//             obj = m_list[i];
-//             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "for send task, current printer id =  " << QDTCrossTalk::Crosstalk_DevId(m_printer_last_select) << std::endl;
-//             break;
-//         }
-//     }
+    Reset();
 
-//     if (obj) {
-//         obj->command_get_version();
-//         obj->command_request_push_all();
-//         if (!dev->get_selected_machine()) {
-//             dev->set_selected_machine(m_printer_last_select);
-
-//         }else if (dev->get_selected_machine()->get_dev_id() != m_printer_last_select) {
-            // update_storage_list(std::vector<std::string>());
-//             dev->set_selected_machine(m_printer_last_select);
-//         }
-//     }
-//     else {
-//         BOOST_LOG_TRIVIAL(error) << "on_selection_changed dev_id not found";
-//         return;
-//     }
-
-//     update_show_status();
-
-    //y24
-    std::string selection_name = into_u8(m_comboBox_printer->GetValue());
-    if (!selection_name.empty())
-    {
-        if (!m_isNetMode)
-        {
-            for (auto machine : machine_list_local)
-            {
-                if (machine.display_name != selection_name)
-                    continue;
-                else if (is_send_printer_model_compatible(machine.type))
-                {
-                    Enable_Send_Button(true);
-                    update_print_status_msg(wxEmptyString, false, false);
-                    break;
-                }
-                else
-                {
-                    Enable_Send_Button(false);
-                    wxString msg_text = wxString::Format(_L("The selected printer (%s) is incompatible with the chosen printer profile in the slicer (%s)."), machine.type, preset_typename);
-                    update_print_status_msg(msg_text, true, true);
-                    break;
-                }
-            }
-        }
-        else
-        {
-            for (auto machine : machine_list_link)
-            {
-                if (machine.display_name != selection_name)
-                    continue;
-                else if (is_send_printer_model_compatible(machine.type))
-                {
-                    const std::string sel_key = machine.serial_number;
-
-                    if (machine.p2p_license.empty()) {
-                        Enable_Send_Button(true);
-                        update_print_status_msg(wxEmptyString, false, false);
-                        break;
-                    }
-
-                    auto qdsdev = wxGetApp().qdsdevmanager->getDevice(sel_key);
-                    if (!qdsdev || !qdsdev->is_selected)
-                    {
-                        Enable_Send_Button(false);
-                        update_print_status_msg(_L("Sync..."), false, true);
-
-                        wxGetApp().CallAfter([sel_key]() {
-                            if (wxGetApp().mainframe && wxGetApp().mainframe->m_printer_view)
-                                wxGetApp().mainframe->m_printer_view->select_device_by_id(sel_key);
-                        });
-
-                        wxWeakRef<SendToPrinterDialog> weakThis(this);
-                        std::thread([weakThis, sel_key, qdsdev]() {
-                            bool ok = false;
-                            for (int i = 0; i < 60; ++i) {  // ~6s
-                                if (qdsdev && qdsdev->active_p2p.load()) {
-                                    ok = true;
-                                    break;
-                                }
-                                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                            }
-                            wxGetApp().CallAfter([weakThis, ok, sel_key]() {
-                                if (!weakThis) return;
-                                std::string cur = into_u8(weakThis->m_comboBox_printer->GetValue());
-                                bool still_target = false;
-                                for (auto &m : weakThis->machine_list_link) {
-                                    if (m.display_name == cur && m.serial_number == sel_key) {
-                                        still_target = true;
-                                        break;
-                                    }
-                                }
-                                if (!still_target) return;
-                                if (ok) {
-                                    weakThis->update_print_status_msg(wxEmptyString, false, false);
-                                    weakThis->Enable_Send_Button(true);
-                                } else {
-                                    weakThis->update_print_status_msg(_L("Sync Failed."), true, true);
-                                }
-                            });
-                        }).detach();
-                        break;
-                    }
-
-                    Enable_Send_Button(true);
-                    update_print_status_msg(wxEmptyString, false, false);
-                    break;
-                }
-                else
-                {
-                    Enable_Send_Button(false);
-                    wxString msg_text = wxString::Format(_L("The selected printer (%s) is incompatible with the chosen printer profile in the slicer (%s)."), machine.type, preset_typename);
-                    update_print_status_msg(msg_text, true, true);
-                    break;
-                }
-            }
+    MachineObject* obj = nullptr;
+    for (int i = 0; i < m_list.size(); i++) {
+        if (i == selection) {
+            m_printer_last_select = m_list[i]->get_dev_id();
+            obj = m_list[i];
+            BOOST_LOG_TRIVIAL(info) << "for send task, current " << KV(log_key::dev_id, m_printer_last_select) << std::endl;
+            break;
         }
     }
-    else
-        Enable_Send_Button(false);
+
+    if (obj) {
+        obj->command_get_version();
+        obj->command_request_push_all();
+        if (!dev->get_selected_machine()) {
+            dev->set_selected_machine(m_printer_last_select);
+
+        }else if (dev->get_selected_machine()->get_dev_id() != m_printer_last_select) {
+            update_storage_list(std::vector<std::string>());
+            dev->set_selected_machine(m_printer_last_select);
+        }
+    }
+    else {
+        BOOST_LOG_TRIVIAL(error) << "dev_id not found";
+        return;
+    }
+
+    update_show_status();
 }
 
 void SendToPrinterDialog::update_show_status()
 {
-    NetworkAgent* agent = Slic3r::GUI::wxGetApp().getAgent();
+    //NetworkAgent* agent = Slic3r::GUI::wxGetApp().getAgent();
     DeviceManager* dev = Slic3r::GUI::wxGetApp().getDeviceManager();
-    if (!agent) return;
+    //if (!agent) return;
     if (!dev) return;
+    MachineObject* obj_ = dev->get_my_machine(m_printer_last_select);
 
+    // if (!obj_) {
+    //     if (agent) {
+    //         if (agent->is_user_login()) {
+    //             show_status(PrintDialogStatus::PrintStatusInvalidPrinter);
+    //         }
+    //     }
+    //     return;
+    // }
 
-    if (!m_isNetMode) {
-        if (!m_is_in_sending_mode && !m_comboBox_printer->GetValue().empty())
-            show_status(PrintDialogStatus::PrintStatusReadingFinished);
-        return;
+    //y87
+    if (obj_ && obj_->is_qds_device && !obj_->qds_link_state.empty()) {
+        const std::string& qds_state = obj_->qds_link_state;
+        if (qds_state == "printing" || qds_state == "paused" || qds_state == "pause" || qds_state == "preparing") {
+            show_status(PrintDialogStatus::PrintStatusPinrterPrinting);
+            return;
+        }
+        if (qds_state == "offline" || qds_state == "Unauthorized") {
+            show_status(PrintDialogStatus::PrintStatusPrinterOffline);
+            return;
+        }
     }
 
-    MachineObject* obj_ = dev->get_my_machine(m_printer_last_select);
     if (!obj_) {
-        if (agent) {
-            if (agent->is_user_login()) {
-                show_status(PrintDialogStatus::PrintStatusInvalidPrinter);
-            }
-        }
+        //the selected printer is gone (device list rebuilt / user logged out): stop here
+        show_status(PrintDialogStatus::PrintStatusInvalidPrinter);
         return;
     }
 
     /* check cloud machine connections */
-    if (!obj_->is_lan_mode_printer()) {
-        if (!agent->is_server_connected()) {
-            show_status(PrintDialogStatus::PrintStatusConnectingServer);
-            reset_timeout();
-            return;
-        }
+    //y87
+    if (!obj_->is_lan_mode_printer() && !P2PManager::instance().isConnected() && !obj_->is_local_transitioned) {
+        // if (!agent->is_server_connected()) {
+        //     show_status(PrintDialogStatus::PrintStatusConnectingServer);
+        //     reset_timeout();
+        //     return;
+        // }
+        show_status(PrintDialogStatus::PrintStatusConnectingServer);
+        reset_timeout();
     }
 
     if (!obj_->is_info_ready()) {
@@ -1877,58 +1435,60 @@ void SendToPrinterDialog::update_show_status()
         return;
     }
 
+    //y87
+    show_status(PrintDialogStatus::PrintStatusReadyToGo);
+
     // check sdcard when if lan mode printer
    /* if (obj_->is_lan_mode_printer()) {
     }*/
-    if (!obj_->is_support_send_to_sdcard) {
-        show_status(PrintDialogStatus::PrintStatusNotSupportedSendToSDCard);
-        return;
-    }
+   //y87
+    // if (!obj_->is_support_send_to_sdcard) {
+    //     show_status(PrintDialogStatus::PrintStatusNotSupportedSendToSDCard);
+    //     return;
+    // }
 
-    if (!m_is_in_sending_mode)
-    {
-        if (obj_->is_support_brtc && !m_ftp_try_connect)
-        {
-            std::string dev_id = obj_->get_dev_ip();
+    // if (!m_is_in_sending_mode)
+    // {
+    //     if (obj_->is_support_brtc && !m_ftp_try_connect)
+    //     {
+    //         std::string dev_id = obj_->get_dev_ip();
+    //         if (m_device_select != dev_id)
+    //         {
+    //             show_status(PrintDialogStatus::PrintStatusConnecting);
+    //             m_device_select.swap(dev_id);
+    //             if (obj_->GetStorage()->get_sdcard_state() == DevStorage::SdcardState::NO_SDCARD)
+    //                 m_if_has_sdcard = false;
+    //             else
+    //                 m_if_has_sdcard = true;
 
+    //             if (m_filetransfer_tunnel) {
+    //                 m_filetransfer_tunnel.reset();
+    //                 m_filetransfer_tunnel = nullptr;
+    //             }
 
-            if (m_device_select != dev_id)
-            {
-                show_status(PrintDialogStatus::PrintStatusConnecting);
-                m_device_select.swap(dev_id);
-                if (obj_->GetStorage()->get_sdcard_state() == DevStorage::SdcardState::NO_SDCARD)
-                    m_if_has_sdcard = false;
-                else
-                    m_if_has_sdcard = true;
+    //             GetConnection();
+    //         }
+    //     }
+    //     else
+    //     {
+    //         if (obj_->is_support_brtc && !obj_->is_lan_mode_printer())
+    //         {
+    //             show_status(PrintDialogStatus::PrintStatusPublicInitFailed);
+    //             update_print_status_msg(_L("Connection timed out, please check your network."), true, true);
+    //         }
+    //         else
+    //         {
+    //             //use ftp
+    //             if (obj_->GetStorage()->get_sdcard_state() == DevStorage::SdcardState::NO_SDCARD) {
+    //                 show_status(PrintDialogStatus::PrintStatusNoSdcard);
+    //                 return;
+    //             }
 
-                if (m_filetransfer_tunnel) {
-                    m_filetransfer_tunnel.reset();
-                    m_filetransfer_tunnel = nullptr;
-                }
-
-                GetConnection();
-            }
-        }
-        else
-        {
-            if (obj_->is_support_brtc && !obj_->is_lan_mode_printer())
-            {
-                show_status(PrintDialogStatus::PrintStatusPublicInitFailed);
-                update_print_status_msg(_L("Connection timed out, please check your network."), true, true);
-            }
-            else
-            {
-                //use ftp
-                if (obj_->GetStorage()->get_sdcard_state() == DevStorage::SdcardState::NO_SDCARD) {
-                    show_status(PrintDialogStatus::PrintStatusNoSdcard);
-                    return;
-                }
-
-                show_status(PrintDialogStatus::PrintStatusReadingFinished);
-                return;
-            }
-        }
-    }
+    //             show_status(PrintDialogStatus::PrintStatusReadingFinished);
+    //             return;
+    //         }
+    //     }
+    // }
 }
 
 bool SendToPrinterDialog::is_blocking_printing(MachineObject* obj_)
@@ -2103,7 +1663,24 @@ void SendToPrinterDialog::show_status(PrintDialogStatus status, std::vector<wxSt
         Enable_Send_Button(true);
         Enable_Refresh_Button(true);
     }
+    //y87
+    else if (status == PrintDialogStatus::PrintStatusPrinterOffline) {
+        update_print_status_msg(_L("The printer is offline, please check."), true, true);
+        Enable_Send_Button(false);
+        Enable_Refresh_Button(true);
+    }
+    else if (status == PrintDialogStatus::PrintStatusPinrterPrinting) {
+        update_print_status_msg(_L("Current printer is printing now"), true, true);
+        Enable_Send_Button(false);
+        Enable_Refresh_Button(true);
+    }
+    else if (status == PrintDialogStatus::PrintStatusPrinterNotStandby) {
+        update_print_status_msg(_L("The printer is not standby, please check."), true, true);
+        Enable_Send_Button(false);
+        Enable_Refresh_Button(true);
+    }
     else {
+        update_print_status_msg(wxEmptyString, false, false);
 		Enable_Send_Button(true);
 		Enable_Refresh_Button(true);
     }
@@ -2145,32 +1722,7 @@ void SendToPrinterDialog::set_default()
     //project name
     m_rename_switch_panel->SetSelection(0);
 
-    //y61
-    wxString filename = "";
-    if (wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_string("filename_format") == "{input_filename_base}.gcode"){
-        try{
-            filename = m_plater->get_export_gcode_filename("", true, m_print_plate_idx == PLATE_ALL_IDX ? true : false);
-        }
-        catch (const Slic3r::PlaceholderParserError& ex) {
-            // Show the error with monospaced font.
-            show_error(this, ex.what(), true);
-        }
-        catch (const std::exception& ex) {
-            show_error(this, ex.what(), false);
-        }
-    }
-    else{
-        try{
-            filename = m_plater->get_output_filename();
-        }
-        catch (const Slic3r::PlaceholderParserError& ex) {
-            // Show the error with monospaced font.
-            show_error(this, ex.what(), true);
-        }
-        catch (const std::exception &ex) {
-            show_error(this, ex.what(), false);
-        }
-    }
+    wxString filename = m_plater->get_export_gcode_filename("", true, m_print_plate_idx == PLATE_ALL_IDX ? true : false);
 
     if (m_print_plate_idx == PLATE_ALL_IDX && filename.empty()) {
         filename = _L("Untitled");
@@ -2182,32 +1734,10 @@ void SendToPrinterDialog::set_default()
     }
 
     fs::path filename_path(filename.c_str());
-    //y52 y71
-    wxString file_name = from_u8(filename_path.filename().string());
-    if (file_name.find(_L("Untitled")) != wxString::npos) {
-        PartPlate* part_plate = m_plater->get_partplate_list().get_plate(m_print_plate_idx);
-        if (part_plate) {
-            if (std::vector<ModelObject*> objects = part_plate->get_objects_on_this_plate(); objects.size() > 0) {
-                file_name = from_u8(objects[0]->name);
-            }
-            file_name = from_u8(get_pure_file_name(into_u8(file_name)));
-            if (file_name.size() > 80) {
-                file_name = file_name.substr(0, 80) + "...";
-            }
-            if (m_plater->get_partplate_list().get_plate_count() > 1) {
-                std::string plate_index_str = (boost::format("_plate_%1%") % std::to_string(m_print_plate_idx + 1)).str();
-                file_name += wxString::FromUTF8(plate_index_str);
-            }
-        }
-    }
-
-    m_current_project_name = file_name;
-    if(m_current_project_name.find(".gcode") != wxString::npos)
-        m_current_project_name = m_current_project_name.substr(0, m_current_project_name.size() - 6);
+    m_current_project_name = wxString::FromUTF8(filename_path.filename().string());
 
     //unsupported character filter
-    //y51
-    m_current_project_name = from_u8(filter_characters(m_current_project_name.ToUTF8().data(), "#;\'<>:\\|?*\""));
+    m_current_project_name = from_u8(filter_characters(m_current_project_name.ToUTF8().data(), "<>[]:/\\|?*\""));
 
     m_rename_text->SetLabelText(m_current_project_name);
     m_rename_normal_panel->Layout();
@@ -2249,7 +1779,21 @@ void SendToPrinterDialog::set_default()
         image  = image.Rescale(FromDIP(256), FromDIP(256));
         m_thumbnailPanel->set_thumbnail(image);
     } else {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " : thumbnail_data invalid." << "current plater: " << m_plater->get_partplate_list().get_curr_plate_index();
+        BOOST_LOG_TRIVIAL(info) << "thumbnail_data invalid." << "current plater: " << m_plater->get_partplate_list().get_curr_plate_index();
+        wxImage placeholder = create_scaled_bitmap("send_to_printer_placeholder", this, 256).ConvertToImage();
+        if (placeholder.IsOk() && placeholder.GetWidth() > 0 && placeholder.GetHeight() > 0) {
+            const int box = FromDIP(256);
+            double scale    = std::min((double) box / placeholder.GetWidth(), (double) box / placeholder.GetHeight());
+            int    target_w = std::max(1, (int) std::round(placeholder.GetWidth() * scale));
+            int    target_h = std::max(1, (int) std::round(placeholder.GetHeight() * scale));
+            placeholder     = placeholder.Rescale(target_w, target_h, wxIMAGE_QUALITY_HIGH);
+
+            wxColour bg = StateColor::darkModeColorFor(m_colour_def_color);
+            wxImage  canvas(box, box);
+            canvas.SetRGB(wxRect(0, 0, box, box), bg.Red(), bg.Green(), bg.Blue());
+            canvas.Paste(placeholder, (box - target_w) / 2, (box - target_h) / 2);
+            m_thumbnailPanel->set_thumbnail(canvas);
+        }
     }
 
     std::vector<std::string> materials;
@@ -2303,6 +1847,13 @@ bool SendToPrinterDialog::Show(bool show)
 
     // set default value when show this dialog
     if (show) {
+        
+        //y87
+        m_isNetMode = wxGetApp().app_config->get_bool("last_sel_machine_is_net");
+        if (m_switch_button) m_switch_button->SetValue(m_isNetMode);
+        // the dialog instance is cached by Plater, so re-read the checkbox as well
+        if (m_isSwitch) m_isSwitch->SetValue(wxGetApp().app_config->get("switch to device tab after upload") == "true");
+
         update_storage_list(std::vector<std::string>());
         set_default();
         update_user_machine_list();
@@ -2329,18 +1880,18 @@ void SendToPrinterDialog::GetConnection()
 
     MachineObject *obj = dm->get_selected_machine();
     if (obj == nullptr) {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << " : obj is empty";
+        BOOST_LOG_TRIVIAL(error) << "obj is empty";
         m_connection_status = ConnectionStatus::NOT_START;
     }
 
     int remote_proto = obj->get_file_remote();
     if (!remote_proto) {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << " : remote_proto is not support";
+        BOOST_LOG_TRIVIAL(error) << "remote_proto is not support";
         m_connection_status = ConnectionStatus::NOT_START;
     }
 
     if (obj->is_camera_busy_off()) {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << " : camera is busy";
+        BOOST_LOG_TRIVIAL(error) << "camera is busy";
         m_connection_status = ConnectionStatus::NOT_START;
     }
 
@@ -2353,7 +1904,7 @@ void SendToPrinterDialog::GetConnection()
      {
          m_url_timer->Stop();
      }
-    
+
      m_url_timer.reset(new wxTimer());
      m_url_timer->SetOwner(this);
      this->Bind(
@@ -2377,7 +1928,7 @@ void SendToPrinterDialog::GetConnection()
             std::string devIP      = obj->get_dev_ip();
             std::string accessCode = obj->get_access_code();
             std::string url        = "qidi:///local/" + devIP + "?port=6000&user=" + "qdtp" + "&passwd=" + accessCode;
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": Connect method tcp";
+            BOOST_LOG_TRIVIAL(info) << "Connect method tcp";
             m_filetransfer_tunnel  = std::make_unique<FileTransferTunnel>(module(), url);
             m_filetransfer_tunnel->on_connection([this](bool is_success, int err_code, std::string error_msg) {
                 CallAfter([this, is_success, err_code, error_msg]() {
@@ -2411,7 +1962,7 @@ void SendToPrinterDialog::GetConnection()
 
                 if (boost::algorithm::starts_with(url, "qidi:///"))
                 {
-                    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": Connect method tutk";
+                    BOOST_LOG_TRIVIAL(info) << "Connect method tutk";
                     m_filetransfer_tunnel = std::make_unique<FileTransferTunnel>(module(), url);
                     m_filetransfer_tunnel->on_connection([this](bool is_success, int err_code, std::string error_msg) {
                         CallAfter([this, is_success, err_code, error_msg]() { OnConnection(is_success, err_code, error_msg); });
@@ -2427,7 +1978,7 @@ void SendToPrinterDialog::GetConnection()
                         if (n != std::string::npos)
                             res = url.substr(n + 1, url.length() - n - 2);
                     }
-                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << " : Tutk url error: ress = " << res;
+                    BOOST_LOG_TRIVIAL(error) << "Tutk url error: ress = " << res;
                 }
             });
         }
@@ -2438,13 +1989,13 @@ void SendToPrinterDialog::OnConnection(bool is_success, int error_code, std::str
     if (is_success)
     {
         if (m_url_timer && m_url_timer->IsRunning()) { m_url_timer->Stop(); }
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "Connect success";
+        BOOST_LOG_TRIVIAL(info) << "Connect success";
         m_connection_status = ConnectionStatus::CONNECTED;
         CreateMediaAbilityJob();
     }
     else
     {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << "Connect failed, error_code is:" << error_code << "error_msg is :" << error_msg;
+        BOOST_LOG_TRIVIAL(error) << "Connect failed, error_code is:" << error_code << "error_msg is :" << error_msg;
         m_connection_status = ConnectionStatus::CONNECTION_FAILED;
         ChangeConnectMethod();
         if (!m_tcp_try_connect && !m_tutk_try_connect) {
@@ -2560,8 +2111,270 @@ void SendToPrinterDialog::CreateMediaAbilityJob()
      if (m_filetransfer_tunnel) {
         m_filetransfer_mediability_job->start_on(*m_filetransfer_tunnel);
      } else {
-        BOOST_LOG_TRIVIAL(info) << "CreateMediaAbilityJob:: file transfer tunnel is null";
+        BOOST_LOG_TRIVIAL(info) << "file transfer tunnel is null";
      }
+}
+
+std::string SendToPrinterDialog::get_send_file_path()
+{
+    Plater *plater = wxGetApp().plater();
+    if (plater->using_exported_file())
+        return plater->get_3mf_filename();
+    if (plater->only_gcode_mode())
+        return plater->get_partplate_list().get_curr_plate()->get_gcode_filename();
+
+    PrintPrepareData data;
+    plater->get_print_job_data(&data);
+    return data._3mf_path.string();
+}
+
+std::string SendToPrinterDialog::get_send_file_name()
+{
+    Plater *plater = wxGetApp().plater();
+    if (plater->using_exported_file() || plater->only_gcode_mode())
+        return fs::path(get_send_file_path()).filename().string();
+    return m_current_project_name.utf8_string() + ".gcode.3mf";
+}
+
+//y87
+bool SendToPrinterDialog::send_use_p2p(std::shared_ptr<QDSDevice> *out_device)
+{
+    if (out_device) out_device->reset();
+
+    auto qds_mgr = wxGetApp().qdsdevmanager;
+    std::shared_ptr<QDSDevice> qds_dev = qds_mgr ? qds_mgr->getDevice(m_printer_last_select) : nullptr;
+    if (out_device) *out_device = qds_dev;
+
+    // Local mode always goes over HTTP.
+    if (!m_isNetMode) return false;
+    // Unknown device: let the HTTP branch report the failure with its own message.
+    if (!qds_dev) return false;
+    // Not a cloud device -> local printer.
+    if (!qds_dev->is_net_device) return false;
+    // Maker device already transitioned to local -> talk to it directly over HTTP.
+    if (qds_dev->is_local_transitioned.load()) return false;
+    // Maker device announced on the LAN -> same, use its LAN address over HTTP.
+    if (qds_dev->ssdp_on_lan.load()) return false;
+
+    return true;
+}
+
+//y87
+void SendToPrinterDialog::start_to_send_http(const std::string &path, const std::string &name, bool is_3mf)
+{
+    std::string host_ip;
+
+    auto qds_mgr = wxGetApp().qdsdevmanager;
+    std::shared_ptr<QDSDevice> qds_dev = qds_mgr ? qds_mgr->getDevice(m_printer_last_select) : nullptr;
+    if (qds_dev) {
+        if (qds_dev->is_net_device)
+            host_ip = qds_dev->ssdp_lan_ip.empty() ? qds_dev->m_ip : qds_dev->ssdp_lan_ip;
+        else
+            host_ip = qds_dev->m_ip;
+    }
+
+    if (host_ip.empty()) {
+        DeviceManager *dev = wxGetApp().getDeviceManager();
+        MachineObject *obj = dev ? dev->get_my_machine(m_printer_last_select) : nullptr;
+        if (obj) host_ip = obj->get_dev_ip();
+    }
+
+    if (host_ip.empty()) {
+        BOOST_LOG_TRIVIAL(error) << "send_job: http, printer address is empty, dev_id=" << m_printer_last_select;
+        show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
+        update_print_status_msg(_L("Failed to get the printer address, please check the network and try again."), true, true);
+        return;
+    }
+
+    BOOST_LOG_TRIVIAL(info) << "send_job: http upload to " << host_ip << ", name=" << name;
+
+    stop_upload();
+    m_upload_cancel = std::make_shared<std::atomic<bool>>(false);
+    auto cancel_flag = m_upload_cancel;
+    wxWeakRef<SendToPrinterDialog> weak_this(this);
+
+    m_upload_thread = std::thread([weak_this, cancel_flag, host_ip, path, name, is_3mf]() {
+        // Set by the error callback below, so the generic failure message is only
+        // used when the printer did not give a specific reason.
+        auto error_reported = std::make_shared<std::atomic<bool>>(false);
+
+        PrintHostJob upload_job("http://" + host_ip, host_ip);
+        if (!upload_job.printhost) {
+            wxGetApp().CallAfter([weak_this]() {
+                if (!weak_this) return;
+                weak_this->show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
+                weak_this->update_print_status_msg(_L("Failed to get the printer address, please check the network and try again."), true, true);
+            });
+            return;
+        }
+
+        upload_job.upload_data.upload_path = name;
+        upload_job.upload_data.post_action = PrintHostPostUploadAction::None;
+        upload_job.upload_data.source_path = path;
+        upload_job.upload_data.is_3mf      = is_3mf;
+
+        bool success = upload_job.printhost->upload(std::move(upload_job.upload_data),
+            [weak_this, cancel_flag](Http::Progress progress, bool &cancel) {
+                cancel           = cancel_flag->load();
+                int gui_progress = progress.ultotal > 0 ? (int) (100 * progress.ulnow / progress.ultotal) : 0;
+                if (gui_progress < 100) {
+                    wxGetApp().CallAfter([weak_this, gui_progress]() {
+                        if (!weak_this) return;
+                        wxString msg          = _L("Sending...");
+                        bool     is_undisplay = false;
+                        weak_this->m_status_bar->update_status(msg, is_undisplay, std::floor(10 + gui_progress * 0.9), true);
+                    });
+                }
+            },
+            [weak_this, error_reported](wxString error) {
+                error_reported->store(true);
+                wxGetApp().CallAfter([weak_this, error]() {
+                    if (!weak_this) return;
+                    weak_this->show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
+                    weak_this->update_print_status_msg(error, false, true);
+                });
+            });
+
+        if (cancel_flag->load()) {
+            wxGetApp().CallAfter([weak_this]() {
+                if (!weak_this) return;
+                weak_this->show_status(PrintDialogStatus::PrintStatusSendingCanceled);
+                weak_this->prepare_mode();
+            });
+            return;
+        }
+
+        if (!success) {
+            BOOST_LOG_TRIVIAL(error) << "send_job: http upload failed, ip=" << host_ip;
+            if (!error_reported->load()) {
+                wxGetApp().CallAfter([weak_this]() {
+                    if (!weak_this) return;
+                    weak_this->show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
+                    weak_this->update_print_status_msg(_L("File upload failed, please try again."), true, true);
+                });
+            }
+            return;
+        }
+
+        wxGetApp().CallAfter([weak_this]() {
+            if (!weak_this) return;
+            weak_this->show_status(PrintDialogStatus::PrintStatusReadingFinished);
+            Plater *plater = weak_this->m_plater;
+            if (!plater) return;
+            wxCommandEvent *evt = new wxCommandEvent(plater->get_send_finished_event());
+            evt->SetString(from_u8(weak_this->m_current_project_name.utf8_string()));
+            wxQueueEvent(plater, evt);
+        });
+    });
+    m_upload_thread.detach();
+}
+
+//y87
+void SendToPrinterDialog::start_to_send_p2p(const std::string &path, const std::string &name, bool is_3mf)
+{
+    (void) is_3mf;
+
+    auto qds_mgr = wxGetApp().qdsdevmanager;
+    std::shared_ptr<QDSDevice> qds_dev = qds_mgr ? qds_mgr->getDevice(m_printer_last_select) : nullptr;
+    if (!qds_dev) {
+        show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
+        update_print_status_msg(_L("Failed to get the printer information, please try again."), true, true);
+        return;
+    }
+
+    stop_upload();
+    m_upload_cancel = std::make_shared<std::atomic<bool>>(false);
+    auto cancel_flag = m_upload_cancel;
+    wxWeakRef<SendToPrinterDialog> weak_this(this);
+
+    m_upload_thread = std::thread([weak_this, cancel_flag, qds_dev, path, name]() {
+        const auto params = P2PManager::makeConnectParams(qds_dev->p2p_license, qds_dev->p2p_server, qds_dev->p2p_relay_list);
+        if (params.device_id.empty() || params.user_token.empty()) {
+            BOOST_LOG_TRIVIAL(error) << "send_job: p2p, missing license or user token";
+            wxGetApp().CallAfter([weak_this]() {
+                if (!weak_this) return;
+                weak_this->show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
+                weak_this->update_print_status_msg(_L("P2P connection is not available, please log in and try again."), true, true);
+            });
+            return;
+        }
+
+        // The dialog can be opened without ever visiting the device page, so the
+        // session for this printer may not exist yet.
+        qds_dev->active_p2p = P2PManager::instance().ensureConnection(params,
+            [qds_dev](bool connected) { qds_dev->active_p2p = connected; });
+
+        if (cancel_flag->load()) {
+            wxGetApp().CallAfter([weak_this]() {
+                if (!weak_this) return;
+                weak_this->show_status(PrintDialogStatus::PrintStatusSendingCanceled);
+                weak_this->prepare_mode();
+            });
+            return;
+        }
+
+        if (!qds_dev->active_p2p.load()) {
+            BOOST_LOG_TRIVIAL(error) << "send_job: p2p connect failed, dev=" << qds_dev->m_serial_number;
+            wxGetApp().CallAfter([weak_this]() {
+                if (!weak_this) return;
+                weak_this->show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
+                weak_this->update_print_status_msg(_L("Failed to connect the printer, please try again."), true, true);
+            });
+            return;
+        }
+
+        P2PManager::FileTransferOptions opt;
+        opt.cancel   = cancel_flag.get();
+        opt.progress = [weak_this](int64_t sent, int64_t total) {
+            const int gui_progress = total > 0 ? (int) (100 * sent / total) : 0;
+            wxGetApp().CallAfter([weak_this, gui_progress]() {
+                if (!weak_this) return;
+                wxString msg          = _L("Sending...");
+                bool     is_undisplay = false;
+                weak_this->m_status_bar->update_status(msg, is_undisplay, std::floor(10 + gui_progress * 0.9), true);
+            });
+        };
+
+        P2PManager::FileTransferResult res = P2PManager::instance().uploadFile(path, name, opt);
+
+        if (res.cancelled || cancel_flag->load()) {
+            wxGetApp().CallAfter([weak_this]() {
+                if (!weak_this) return;
+                weak_this->show_status(PrintDialogStatus::PrintStatusSendingCanceled);
+                weak_this->prepare_mode();
+            });
+            return;
+        }
+
+        if (!res.ok) {
+            BOOST_LOG_TRIVIAL(error) << "send_job: p2p upload failed, dev=" << qds_dev->m_serial_number
+                                     << ", bytes=" << res.bytes << ", total=" << res.total
+                                     << ", reason=" << res.cancelReason;
+            wxGetApp().CallAfter([weak_this]() {
+                if (!weak_this) return;
+                weak_this->show_status(PrintDialogStatus::PrintStatusPublicUploadFiled);
+                weak_this->update_print_status_msg(_L("File upload failed, please try again."), true, true);
+            });
+            return;
+        }
+
+        wxGetApp().CallAfter([weak_this]() {
+            if (!weak_this) return;
+            weak_this->show_status(PrintDialogStatus::PrintStatusReadingFinished);
+            Plater *plater = weak_this->m_plater;
+            if (!plater) return;
+            wxCommandEvent *evt = new wxCommandEvent(plater->get_send_finished_event());
+            evt->SetString(from_u8(weak_this->m_current_project_name.utf8_string()));
+            wxQueueEvent(plater, evt);
+        });
+    });
+    m_upload_thread.detach();
+}
+
+//y87
+void SendToPrinterDialog::stop_upload()
+{
+    if (m_upload_cancel) m_upload_cancel->store(true);
 }
 
 void SendToPrinterDialog::CreateUploadFileJob(const std::string &path, const std::string &name)
@@ -2573,7 +2386,7 @@ void SendToPrinterDialog::CreateUploadFileJob(const std::string &path, const std
     upload_params["dest_name"]    = name; // filenme no path
     upload_params["file_path"]    = path;
 
-      BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": Begin CreateUploadFileJob";
+      BOOST_LOG_TRIVIAL(info) << "Begin CreateUploadFileJob";
     m_filetransfer_uploadfile_job = std::make_unique<FileTransferJob>(module(), std::string(upload_params.dump()));
     m_filetransfer_uploadfile_job->on_result([this](int res, int resp_ec, std::string json_res, std::vector<std::byte> bin_res) { //
         CallAfter([this, res, resp_ec, json_res, bin_res] {
@@ -2592,20 +2405,19 @@ void SendToPrinterDialog::CreateUploadFileJob(const std::string &path, const std
                 }
                 catch (const nlohmann::json::exception& e)
                 {
-                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": " << e.what();
+                    BOOST_LOG_TRIVIAL(error) << e.what();
                 }
                 catch (...)
                 {
-                    BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": " << "parse_json failed! ";
+                    BOOST_LOG_TRIVIAL(error) << "parse_json failed! ";
                 }
             }
-
         });
     });
     if (m_filetransfer_tunnel) {
         m_filetransfer_uploadfile_job->start_on(*m_filetransfer_tunnel);
     } else {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": file transfer tunnel is null";
+        BOOST_LOG_TRIVIAL(info) << "file transfer tunnel is null";
     }
 }
 
@@ -2639,14 +2451,14 @@ void SendToPrinterDialog::UploadFileRessultCallback(int res, int resp_ec, std::s
 
         if (res == 0)
         {
-            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ":upload success to:" << m_selected_storage ;
+            BOOST_LOG_TRIVIAL(error) << "upload success to:" << m_selected_storage ;
             show_status(PrintDialogStatus::PrintStatusReadingFinished);
             wxCommandEvent *evt = new wxCommandEvent(m_plater->get_send_finished_event());
             evt->SetString(from_u8(m_current_project_name.utf8_string()));
             wxQueueEvent(m_plater, evt);
         }
         else {
-            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ":upload failed to:"<< m_selected_storage << "res:" << res << "resp_ec is:" << resp_ec;
+            BOOST_LOG_TRIVIAL(error) << "upload failed to:"<< m_selected_storage << "res:" << res << "resp_ec is:" << resp_ec;
             show_status(PrintDialogStatus::PrintStatusPublicUploadFiled)    ;
            // if (err_msg.IsEmpty()) err_msg = _L("Sending failed, please try again!"); // TODO error code
             if (ParseErrorCode(resp_ec) != "")
@@ -2671,23 +2483,14 @@ void SendToPrinterDialog::Reset() {
 
 SendToPrinterDialog::~SendToPrinterDialog()
 {
+    //y87
+    stop_upload();
+
     delete m_refresh_timer;
     if (m_task_timer && m_task_timer->IsRunning())
         m_task_timer->Stop();
     if (m_url_timer && m_url_timer->IsRunning())
          m_url_timer->Stop();
-}
-
-//y24
-std::string SendToPrinterDialog::NormalizeVendor(const std::string& str)
-{
-    std::string normalized;
-    for (char c : str) {
-        if (std::isalnum(c)) {
-            normalized += std::tolower(c);
-        }
-    }
-    return normalized;
 }
 
 }

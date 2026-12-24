@@ -50,6 +50,8 @@ struct PrinterTaskResult {
     bool success{ false };
     PrinterTaskErrorCode code{ PrinterTaskErrorCode::None };
     std::string message;
+    //dk14
+    std::string command_id;
 };
 
 struct PrinterTask {

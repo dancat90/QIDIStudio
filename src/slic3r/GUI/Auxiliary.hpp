@@ -1,4 +1,4 @@
-#ifndef slic3r_Auxiliary_hpp_
+﻿#ifndef slic3r_Auxiliary_hpp_
 #define slic3r_Auxiliary_hpp_
 
 #include "Tabbook.hpp"
@@ -42,8 +42,7 @@
 #include "wxExtensions.hpp"
 #include "slic3r/GUI/DeviceManager.hpp"
 #include "slic3r/GUI/MonitorBasePanel.h"
-//cj_2
-//#include "slic3r/GUI/StatusPanel.hpp"
+#include "slic3r/GUI/StatusPanel.hpp"
 #include "slic3r/GUI/UpgradePanel.hpp"
 #include "slic3r/GUI/AmsWidgets.hpp"
 #include "Widgets/SideTools.hpp"

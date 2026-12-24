@@ -3,6 +3,8 @@
 
 #include "GUI_App.hpp"
 #include "MainFrame.hpp"
+//dk14
+#include <boost/algorithm/string.hpp>
 
 namespace Slic3r {
 namespace GUI {
@@ -28,6 +30,15 @@ wxDEFINE_EVENT(EVT_MULTI_REFRESH, wxCommandEvent);
 DeviceItem::DeviceItem(wxWindow* parent,  MachineObject* obj)
     : wxWindow(parent, wxID_ANY)
     , obj_(obj)
+{
+    sync_state();
+    Bind(EVT_MULTI_REFRESH, &DeviceItem::on_refresh, this);
+}
+
+//dk14
+DeviceItem::DeviceItem(wxWindow* parent, std::shared_ptr<QDSDevice> obj)
+    : wxWindow(parent, wxID_ANY)
+    , qdsobj_(std::move(obj))
 {
     sync_state();
     Bind(EVT_MULTI_REFRESH, &DeviceItem::on_refresh, this);
@@ -100,6 +111,39 @@ void DeviceItem::sync_state()
 
         state_device = 0;
     }
+//dk14 Change the data source, but keep using the original status and conditions.
+    else if (qdsobj_) {
+        state_online = qdsobj_->is_online();
+        state_dev_name = qdsobj_->m_name;
+        const std::string status = boost::to_lower_copy(qdsobj_->m_status);
+        if (status == "standby" || status == "idle" || status == "cancelled") {
+            state_printable = 0;
+            state_device = 0;
+        }
+        else if (status == "complete" || status == "finish") {
+            state_printable = 1;
+            state_device = 1;
+        }
+        else if (status == "error" || status == "failed") {
+            state_printable = 2;
+            state_device = 2;
+        }
+        else if (status == "printing" || status == "running" || status == "paused" || status == "pause") {
+            state_printable = 3;
+            state_device = (status == "paused" || status == "pause") ? 4 : 3;
+        }
+        else if (status == "offline") {
+            state_printable = 6;
+            state_device = 0;
+        }
+        else if (status.empty() ) {
+            state_printable = 0;
+            state_device = 0;
+        }
+        state_enable_ams = qdsobj_->m_box_count > 0 ? 1 : 0;
+        if (is_blocking_printing(qdsobj_->m_type))
+            state_printable = 5;
+    }
 }
 
 void DeviceItem::selected()
@@ -134,7 +178,13 @@ bool DeviceItem::is_blocking_printing(MachineObject* obj_)
     if (obj_ == nullptr)
         return true;
 
-    const std::string target_model = obj_->printer_type;
+    return is_blocking_printing(obj_->printer_type);//dk14
+}
+
+//dk14
+bool DeviceItem::is_blocking_printing(const std::string& printer_type)
+{
+    const std::string& target_model = printer_type;
     PresetBundle* preset_bundle = wxGetApp().preset_bundle;
     if (preset_bundle == nullptr)
         return true;
@@ -234,9 +284,10 @@ std::vector<DeviceItem*> selected_machines(const std::vector<DeviceItem*>& dev_i
 {
     std::vector<DeviceItem*> res;
     for (const auto& item : dev_item_list) {
-        const MachineObject* dev = item->get_obj();
-        const std::string& dev_name = dev->get_dev_name();
-        const std::string& dev_ip = dev->get_dev_ip();
+        //dk14
+        const std::string& dev_name = item->state_dev_name;
+        const std::string dev_ip = item->qdsobj_ ? item->qdsobj_->m_ip :
+            (item->obj_ ? item->obj_->get_dev_ip() : std::string());
 
         auto name_it = dev_name.find(search_text);
         auto ip_it = dev_ip.find(search_text);

@@ -62,6 +62,12 @@ public:
 	wxColour*	full_Label_color {nullptr};
 	bool		blink	{false};
     bool        subline {false};
+    bool        nozzle_diameter_mirror {false};
+    bool        multi_nozzle_auto {false};
+    // A header collapses the lines naming its option in nozzle_group_parent. While any of them is
+    // toggled visible, the header shows no field of its own and those lines only show when expanded.
+    bool        nozzle_group_header {false};
+    std::string nozzle_group_parent;
     widget_t	widget {nullptr};
     std::function<wxWindow*(wxWindow*)>	near_label_widget{ nullptr };
 	wxWindow*	near_label_widget_win {nullptr};
@@ -115,6 +121,12 @@ public:
 	int				ctrl_horiz_alignment{ wxALIGN_LEFT};
     column_t		extra_column {nullptr};
     t_change		m_on_change { nullptr };
+	/// Forwarded to the fields when they are built, so set it before the group is activated;
+	/// see Field::m_on_out_of_range
+	t_out_of_range	m_on_out_of_range { nullptr };
+	/// Keep room for a warning icon after every field of the group, so its columns stay aligned.
+	/// Set before the group is activated, see Field::set_warning
+	bool			reserve_warning_icons { false };
 	// To be called when the field loses focus, to assign a new initial value to the field.
 	// Used by the relative position / rotation / scale manipulation fields of the Object Manipulation UI.
     t_kill_focus    m_fill_empty_value { nullptr };
@@ -124,7 +136,7 @@ public:
 
     std::function<void(wxWindow* win)> rescale_extra_column_item { nullptr };
     std::function<void(wxWindow* win)> rescale_near_label_widget { nullptr };
-    
+
     wxFont			sidetext_font {wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT) };
     wxFont			label_font {wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT) };
 	int				sidetext_width{ -1 };
@@ -153,7 +165,7 @@ public:
     void		append_single_option_line(const Option& option, const std::string& path = std::string(), bool subline = false) { append_line(create_single_option_line(option, path, subline)); }
 	void		append_separator();
 
-    // return a non-owning pointer reference 
+    // return a non-owning pointer reference
     inline Field*	get_field(const t_config_option_key& id) const{
 							if (m_fields.find(id) == m_fields.end()) return nullptr;
 							return m_fields.at(id).get();
@@ -188,9 +200,9 @@ public:
 						return false;
     }
 	boost::any		get_value(const t_config_option_key& id) {
-							boost::any out; 
+							boost::any out;
     						if (m_fields.find(id) == m_fields.end()) ;
-							else 
+							else
 								out = m_fields.at(id)->get_value();
 							return out;
     }
@@ -231,14 +243,14 @@ public:
 
     void            hide_labels() { label_width = 0; }
 
-	OptionsGroup(wxWindow *_parent, const wxString &title, const wxString &icon, bool is_tab_opt = false, 
+	OptionsGroup(wxWindow *_parent, const wxString &title, const wxString &icon, bool is_tab_opt = false,
                     column_t extra_clmn = nullptr);
 	~OptionsGroup() { clear(true); }
 
     wxGridSizer*        get_grid_sizer() { return m_grid_sizer; }
 	const std::vector<Line>& get_lines() { return m_lines; }
 	bool				is_legend_line();
-	// if we have to set the same control alignment for different option groups, 
+	// if we have to set the same control alignment for different option groups,
     // we have to set same max contrtol width to all of them
 	void				set_max_win_width(int max_win_width);
 
@@ -257,7 +269,7 @@ protected:
     std::vector<Line>                       m_lines;
 
     /// Field list, contains unique_ptrs of the derived type.
-    /// using types that need to know what it is beyond the public interface 
+    /// using types that need to know what it is beyond the public interface
     /// need to cast based on the related ConfigOptionDef.
     t_optionfield_map		m_fields;
     bool					m_disabled {false};
@@ -269,7 +281,7 @@ protected:
 	bool					m_use_custom_ctrl_as_parent { false };
 
 	// This panel is needed for correct showing of the ToolTips for Button, StaticText and CheckBox
-	// Tooltips on GTK doesn't work inside wxStaticBoxSizer unless you insert a panel 
+	// Tooltips on GTK doesn't work inside wxStaticBoxSizer unless you insert a panel
 	// inside it before you insert the other controls.
 #if 0//#ifdef__WXGTK__
 	wxPanel*				m_panel {nullptr};
@@ -294,13 +306,13 @@ public:
 
 class ConfigOptionsGroup: public OptionsGroup {
 public:
-	ConfigOptionsGroup(	wxWindow* parent, const wxString& title, const wxString& icon, DynamicPrintConfig* config = nullptr, 
+	ConfigOptionsGroup(	wxWindow* parent, const wxString& title, const wxString& icon, DynamicPrintConfig* config = nullptr,
 						bool is_tab_opt = false, column_t extra_clmn = nullptr) :
 		OptionsGroup(parent, title, icon, is_tab_opt, extra_clmn), m_config(config) {}
-	ConfigOptionsGroup(	wxWindow* parent, const wxString& title, DynamicPrintConfig* config = nullptr, 
+	ConfigOptionsGroup(	wxWindow* parent, const wxString& title, DynamicPrintConfig* config = nullptr,
 						bool is_tab_opt = false, column_t extra_clmn = nullptr) :
 		ConfigOptionsGroup(parent, title, wxEmptyString, config, is_tab_opt, extra_clmn) {}
-	ConfigOptionsGroup(	wxWindow* parent, const wxString& title, ModelConfig* config, 
+	ConfigOptionsGroup(	wxWindow* parent, const wxString& title, ModelConfig* config,
 						bool is_tab_opt = false, column_t extra_clmn = nullptr) :
 		OptionsGroup(parent, title, wxEmptyString, is_tab_opt, extra_clmn), m_config(&config->get()), m_modelconfig(config) {}
 	ConfigOptionsGroup(	wxWindow* parent) :
@@ -311,8 +323,9 @@ public:
 	const t_opt_map&   opt_map() const throw() { return m_opt_map; }
 
 	void 		set_config_category_and_type(const wxString &category, int type) { m_config_category = category; m_config_type = type; }
-    void        set_config(DynamicPrintConfig* config) { 
+    void        set_config(DynamicPrintConfig* config) {
 		m_config = config; m_modelconfig = nullptr; }
+	const DynamicPrintConfig* get_config() const { return m_config; }
 	Option		get_option(const std::string& opt_key, int opt_index = -1);
 	Line		create_single_option_line(const std::string& title, const std::string& path = std::string(), int idx = -1) /*const*/{
 		Option option = get_option(title, idx);
@@ -329,7 +342,7 @@ public:
 		Option option = get_option(title, idx);
 		append_single_option_line(option, path, subline);
 	}
-	
+
 	void		on_change_OG(const t_config_option_key& opt_id, const boost::any& value) override;
 	void		back_to_initial_value(const std::string& opt_key) override;
 	void		back_to_sys_value(const std::string& opt_key) override;
@@ -345,12 +358,16 @@ public:
     void        sys_color_changed();
     void        refresh();
 	boost::any	config_value(const std::string& opt_key, int opt_index, bool deserialize);
-	// return option value from config 
+	// return option value from config
 	boost::any	get_config_value(const DynamicPrintConfig& config, const std::string& opt_key, int opt_index = -1);
 	// QDS: restore all pages in preset
 	boost::any	get_config_value2(const DynamicPrintConfig& config, const std::string& opt_key, int opt_index = -1);
 	Field*		get_fieldc(const t_config_option_key& opt_key, int opt_index);
 	std::pair<OG_CustomCtrl*, bool*>	get_custom_ctrl_with_blinking_ptr(const t_config_option_key& opt_key, int opt_index/* = -1*/);
+
+	// Optional per-option redirect: when it returns a config, that option is read from and written to it
+	// instead of m_config. nullptr keeps m_config.
+	std::function<DynamicPrintConfig*(const std::string &opt_key)> m_redirect_config { nullptr };
 
 	// QDS. Change private to protected to make change_opt_value() method available to
 	// its child class.

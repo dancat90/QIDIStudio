@@ -15,7 +15,6 @@
 #include <wx/debug.h>
 #include <wx/msgdlg.h>
 
-#include <boost/log/trivial.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/nowide/convert.hpp>
 
@@ -27,6 +26,7 @@
 #include "libslic3r/AppConfig.hpp"
 #include "NotificationManager.hpp"
 #include "ExtraRenderers.hpp"
+#include "libslic3r/Log.hpp"
 
 //B
 #include "format.hpp"
@@ -38,6 +38,7 @@ namespace GUI {
 
 static const char *CONFIG_KEY_PATH  = "printhost_path";
 static const char *CONFIG_KEY_GROUP = "printhost_group";
+//y
 static const char* CONFIG_KEY_STORAGE = "printhost_storage";
 
 PrintHostSendDialog::PrintHostSendDialog(const fs::path &path, PrintHostPostUploadActions post_actions, const wxArrayString &groups)
@@ -187,12 +188,14 @@ void PrintHostSendDialog::EndModal(int ret)
     MsgDialog::EndModal(ret);
 }
 
-
+//y
 wxDEFINE_EVENT(EVT_PRINTHOST_WAIT, PrintHostQueueDialog::Event);
+
 wxDEFINE_EVENT(EVT_PRINTHOST_PROGRESS, PrintHostQueueDialog::Event);
 wxDEFINE_EVENT(EVT_PRINTHOST_ERROR,    PrintHostQueueDialog::Event);
 wxDEFINE_EVENT(EVT_PRINTHOST_CANCEL,   PrintHostQueueDialog::Event);
 
+//y
 PrintHostQueueDialog::Event::Event(wxEventType eventType, int winid, size_t job_id, int waittime, int progress)
     : wxEvent(winid, eventType), job_id(job_id), waittime(waittime), progress(progress)
 {}
@@ -224,6 +227,7 @@ PrintHostQueueDialog::PrintHostQueueDialog(wxWindow *parent)
     , on_progress_evt(this, EVT_PRINTHOST_PROGRESS, &PrintHostQueueDialog::on_progress, this)
     , on_error_evt(this, EVT_PRINTHOST_ERROR, &PrintHostQueueDialog::on_error, this)
     , on_cancel_evt(this, EVT_PRINTHOST_CANCEL, &PrintHostQueueDialog::on_cancel, this)
+    //y
     , on_wait_evt(this, EVT_PRINTHOST_WAIT, &PrintHostQueueDialog::on_wait, this)
 {
     const auto em = GetTextExtent("m").x;
@@ -426,6 +430,7 @@ void PrintHostQueueDialog::on_progress(Event &evt)
     }
 }
 
+//y
 void PrintHostQueueDialog::on_wait(Event &evt)
 {
     wxCHECK_RET(evt.job_id < (size_t) job_list->GetItemCount(), "Out of bounds access to job list");
@@ -484,7 +489,6 @@ void PrintHostQueueDialog::on_cancel(Event &evt)
     job_list->GetValue(hst, evt.job_id, COL_HOST);
     wxGetApp().notification_manager()->upload_job_notification_show_canceled(evt.job_id + 1, boost::nowide::narrow(nm.GetString()), boost::nowide::narrow(hst.GetString()));
 }
-
 
 void PrintHostQueueDialog::get_active_jobs(std::vector<std::pair<std::string, std::string>>& ret)
 {

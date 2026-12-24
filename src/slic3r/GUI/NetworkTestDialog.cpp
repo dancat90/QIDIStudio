@@ -12,7 +12,7 @@
 #include "slic3r/Utils/Http.hpp"
 #include "libslic3r/AppConfig.hpp"
 #include <boost/asio/ip/address.hpp>
-#include <boost/log/trivial.hpp>
+#include "libslic3r/Log.hpp"
 
 namespace Slic3r {
 namespace GUI {
@@ -545,7 +545,7 @@ void NetworkTestDialog::start_all_job()
 {
 	start_test_qiditech_thread();
 	start_test_bing_thread();
-	
+
 	start_test_iot_thread();
 	start_test_oss_thread();
 	start_test_oss_upgrade_thread();
@@ -591,6 +591,7 @@ void NetworkTestDialog::start_test_bing()
 				}
 			}
 			catch (...) {
+				BOOST_LOG_TRIVIAL(warning) << current_exception_message();
 				;
 			}
 		})
@@ -644,6 +645,7 @@ void NetworkTestDialog::start_test_qiditech()
 				}
 			}
 			catch (...) {
+				BOOST_LOG_TRIVIAL(warning) << current_exception_message();
 				;
 			}
 		})
@@ -713,6 +715,7 @@ void NetworkTestDialog::start_test_oss()
 			}
 		}
 		catch (...) {
+			BOOST_LOG_TRIVIAL(warning) << current_exception_message();
 			;
 		}
 			})
@@ -760,6 +763,7 @@ void NetworkTestDialog::start_test_oss_upgrade()
 			}
 		}
 		catch (...) {
+			BOOST_LOG_TRIVIAL(warning) << current_exception_message();
 			;
 		}
 			})
@@ -813,7 +817,7 @@ void NetworkTestDialog::start_test_oss_download()
 			try {
 				json j = json::parse(body);
 				std::string message = j["message"].get<std::string>();
-                
+
 				if (message == "success") {
 					json resource = j.at("resources");
 					if (resource.is_array()) {
@@ -930,7 +934,7 @@ void NetworkTestDialog::start_test_oss_download()
 
 void NetworkTestDialog::start_test_oss_upload()
 {
-	
+
 }
 
 void NetworkTestDialog:: start_test_plugin_download(){
@@ -1002,7 +1006,7 @@ void NetworkTestDialog:: start_test_plugin_download(){
             result = -1;
         })
         .perform_sync();
-     
+
 
     if (result < 0) {
         this->update_status(TEST_PLUGIN_JOB, "test plugin download failed");

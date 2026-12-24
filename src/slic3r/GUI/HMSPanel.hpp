@@ -1,4 +1,4 @@
-#ifndef slic3r_HMSPanel_hpp_
+﻿#ifndef slic3r_HMSPanel_hpp_
 #define slic3r_HMSPanel_hpp_
 
 #include <wx/panel.h>
@@ -6,8 +6,7 @@
 #include <slic3r/GUI/Widgets/Button.hpp>
 #include <slic3r/GUI/DeviceManager.hpp>
 #include <slic3r/GUI/Widgets/ScrolledWindow.hpp>
-//cj_2
-//#include <slic3r/GUI/StatusPanel.hpp>
+#include <slic3r/GUI/StatusPanel.hpp>
 #include <wx/html/htmlwin.h>
 
 #include "DeviceCore/DevHMS.h"
@@ -20,7 +19,6 @@ class HMSNotifyItem : public wxPanel
     DevHMSItem &   m_hms_item;
     std::string m_url;
     std::string dev_id;
-    std::string long_error_code;
 
     wxPanel *       m_panel_hms;
     wxStaticBitmap *m_bitmap_notify;
@@ -56,7 +54,6 @@ protected:
     void append_hms_panel(const std::string& dev_id, DevHMSItem &item);
     void delete_hms_panels();
 
-
 public:
     HMSPanel(wxWindow *parent, wxWindowID id = wxID_ANY, const wxPoint &pos = wxDefaultPosition, const wxSize &size = wxDefaultSize, long style = wxTAB_TRAVERSAL);
     ~HMSPanel();
@@ -71,11 +68,15 @@ public:
 
     void clear_hms_tag();
 
+    // Rows the panel lists for obj; internal codes are excluded.
+    static int count_shown(MachineObject *obj);
+
+    // True if the panel clears its rows for this monitor status.
+    static bool clears_rows(int status);
+
     MachineObject *obj { nullptr };
     std::map<std::string, DevHMSItem>    temp_hms_list;
 };
-
-wxDECLARE_EVENT(EVT_ALREADY_READ_HMS, wxCommandEvent);
 
 }
 }

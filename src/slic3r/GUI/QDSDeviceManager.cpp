@@ -17,6 +17,8 @@
 #include "DownloadManager.hpp"
 #include "GUI_Utils.hpp"
 #include "DeviceCore/DevDefs.h"
+#include "I18N.hpp"
+#include "libslic3r/format.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -37,6 +39,8 @@
 
 //y84
 #include "DeviceCore/DevConfig.h"
+//y86
+#include "DeviceCore/QDSMachineBridge.hpp"
 
 //cj_2
 #if QDT_RELEASE_TO_PUBLIC
@@ -50,6 +54,8 @@
 //cj_2
 #include <wx/image.h>
 
+#include "Plater.hpp"
+
 
 namespace Slic3r {
 namespace GUI {
@@ -57,23 +63,70 @@ namespace GUI {
 //cj_3
 namespace {
 
+//y86
+MakerJobState stringToState(const std::string& str) {
+    static const std::unordered_map<std::string, MakerJobState> map = {
+        {"Downloading_Model",  MakerJobState::DOWNLOADINGMODEL},
+        {"LoadingConfig", MakerJobState::LOADINGCONFIG},
+        {"BEGIN_SLICING",       MakerJobState::BEGINSLICING},
+        {"Generating_Gcode", MakerJobState::GENERATINGGCODE},
+        {"Exporting_3MF", MakerJobState::EXPORTING3MF},
+        {"UPLOADING", MakerJobState::UPLOADING},
+        {"UPLOAD_SUCCESS", MakerJobState::UPLOADSUCCESS},
+        {"UPLOAD_URL_SUCCESS", MakerJobState::UPLOADURLSUCCESS},
+        {"downloading", MakerJobState::DOWNLOADINGFILE},
+        {"ERROR", MakerJobState::CLOUDERROR}
+    };
+    auto it = map.find(str);
+    return (it != map.end()) ? it->second : MakerJobState::UNKNOWN;
+}
+
+//y86
+std::string stateToDisplayString(MakerJobState state) {
+    switch (state) {
+        case MakerJobState::DOWNLOADINGMODEL:  return _u8L("Downloading Model");
+        case MakerJobState::GENERATINGGCODE:   return _u8L("Generating Gcode");
+        case MakerJobState::UPLOADING:          return _u8L("Uploading");
+        case MakerJobState::DOWNLOADINGFILE:    return _u8L("Downloading File");
+        default:                              return _u8L("UNKNOWN");
+    }
+}
+
+// dk14
+std::string subStatusToDisplayString(const std::string& sub_status) {
+    if (sub_status == "Printing")   return _u8L("Printing");
+    if (sub_status == "Heating")    return _u8L("Heating");
+    if (sub_status == "Homing")     return _u8L("Homing");
+    if (sub_status == "Loading")    return _u8L("Loading");
+    if (sub_status == "Pausing")    return _u8L("Pausing");
+    if (sub_status == "Stopping")   return _u8L("Stopping");
+    if (sub_status == "Cancelling") return _u8L("Cancelling");
+    //lp02
+    if (sub_status == "extruder_heating") return _u8L("extruder_heating");
+    //return sub_status;
+    return _u8L(sub_status.c_str());
+}
+
 static void apply_gcode_move_speed_percent(QDSDevice& dev, const json& status, bool* out_update = nullptr)
 {
+    //lp02
     try {
-        if (!status.contains("gcode_move") || !status["gcode_move"].is_object())
-            return;
-        const auto& gm = status["gcode_move"];
-        if (!gm.contains("speed_factor") || !gm["speed_factor"].is_number())
-            return;
-        const double sf = gm["speed_factor"].get<double>();
-        const int    pct = Slic3r::dev_speed_factor_to_snapped_percent(sf);
-        if (dev.m_print_speed_display_percent != pct) {
-            dev.m_print_speed_display_percent = pct;
-            if (out_update)
-                *out_update = true;
-            else
-                dev.is_update = true;
-        }
+       if (!status.contains("gcode_move") || !status["gcode_move"].is_object())
+           return;
+       const auto& gm = status["gcode_move"];
+       if (!gm.contains("speed_factor") || !gm["speed_factor"].is_number())
+           return;
+       const double sf = gm["speed_factor"].get<double>();
+       //lp02
+       //const int    pct = Slic3r::dev_speed_factor_to_snapped_percent(sf);
+       const int pct = static_cast<int>(std::lround(sf * 100.0));
+       if (dev.m_print_speed_display_percent != pct) {
+           dev.m_print_speed_display_percent = pct;
+           if (out_update)
+               *out_update = true;
+           //else
+           //    dev.is_update = true;
+       }
     } catch (...) {
     }
 }
@@ -673,7 +726,9 @@ bool json_get_str_array_first(const json& j, std::string& target, std::initializ
 //y84
 QDSDevice::QDSDevice(const std::string dev_id, const std::string& dev_name, const std::string& dev_ip, const std::string& dev_url, const std::string& dev_type, const std::string& model_id, const std::string& firmware_version)
     : m_id(dev_id), m_name(dev_name), m_ip(dev_ip), m_type(dev_type)
-    , m_boxData(17), m_boxTemperature(4, 0.0), m_boxHumidity(4, 0), m_model_id(model_id), m_boxState(4, 0), m_boxEndTime(4, 0)
+    , m_boxData(17), m_boxTemperature(4, 0.0), m_boxHumidity(4, 0), m_model_id(model_id), m_boxDryState(4, 0), m_boxEndTime(4, 0)
+    , m_boxDryTargetTemp(4, 0), m_boxOnline(4, 0)
+    , m_box_error_status(4, 0), m_box_flow_state(4, 0)
     , m_firmware_version(firmware_version)
 {
     //y79
@@ -767,6 +822,35 @@ json merge_versioned_config(const json& config_data, const std::string& device_v
     return merged_config;
 }
 
+//y87
+bool apply_local_printer_config(const std::string& model_id, const std::string& firmware_version, DevConfig* config)
+{
+    if (config == nullptr || model_id.empty()) { return false; }
+
+    const std::string config_file = resources_dir() + "/printers/" + model_id + ".json";
+    boost::nowide::ifstream json_file(config_file.c_str());
+    if (!json_file.is_open()) {
+        BOOST_LOG_TRIVIAL(warning) <<"Local profile not found: " << config_file;
+        return false;
+    }
+
+    try {
+        json result_json;
+        json_file >> result_json;
+        const json merged = merge_versioned_config(result_json, firmware_version);
+        if (!merged.contains("print")) { return false; }
+
+        config->ParseConfig(merged["print"]);
+        BOOST_LOG_TRIVIAL(info) <<"Applied local profile " << model_id
+                                << " for firmware " << firmware_version;
+        return true;
+    }
+    catch (...) {
+        BOOST_LOG_TRIVIAL(error) << "Failed to read " << config_file;
+        return false;
+    }
+}
+
 //y84
 void QDSDevice::update_config_from_file(std::string model_id){
     std::lock_guard<std::shared_mutex> lock(m_config_mtx);
@@ -785,6 +869,23 @@ void QDSDevice::update_config_from_file(std::string model_id){
     }
 }
 
+//y87
+static void parse_qds_temp_range(const json& print_json, const char* key,
+                                 std::atomic<int>& out_min, std::atomic<int>& out_max)
+{
+    if (!print_json.contains(key)) { return; }
+    const json& values = print_json[key];
+    if (!values.is_array() || values.size() < 2) { return; }
+    if (!values[0].is_number() || !values[1].is_number()) { return; }
+
+    const int v_min = values[0].get<int>();
+    const int v_max = values[1].get<int>();
+    if (v_min > v_max) { return; }
+
+    out_min.store(v_min);
+    out_max.store(v_max);
+}
+
 //y84
 void QDSDevice::update_device_config(json result_json){
     if(result_json.contains("print")){
@@ -793,17 +894,24 @@ void QDSDevice::update_device_config(json result_json){
 
         if (jj.contains("support_no_sse"))
             support_no_sse = jj["support_no_sse"].get<bool>();
+
+        //y87
+        parse_qds_temp_range(jj, "nozzle_temp_range", m_nozzle_temp_min, m_nozzle_temp_max);
+        parse_qds_temp_range(jj, "bed_temp_range", m_bed_temp_min, m_bed_temp_max);
     }
 }
 
 void QDSDevice::updateByJsonData(const json& status)
 {
     // cj_5  When 'main_status' exists, use 'main_status'; otherwise, use 'sub_status'.
-	extract(m_print_msg, status, { "print_stats_manager", "sub_status" });
+	std::string sub_status;
+	if (extract(sub_status, status, { "print_stats_manager", "sub_status" })) {
+		m_print_msg = subStatusToDisplayString(sub_status);
+	}
     std::string main_status;
     json_get(status, main_status, { "print_stats_manager", "main_status" });
     if (main_status == "printing") {
-        m_print_msg = "Printing";
+        m_print_msg = _u8L("Printing");
     }
 
 	if (extract(m_status, status, { "print_stats", "state" })) {
@@ -830,7 +938,6 @@ void QDSDevice::updateByJsonData(const json& status)
 		if (json_get(status, plate_idx_str, { "print_stats", "plateindex" }) && !plate_idx_str.empty()) {
 			int plate_idx = std::stoi(plate_idx_str);
 			if (m_plate_index != plate_idx) {
-				is_update = true;
 				m_plate_index = plate_idx;
 			}
 		}
@@ -880,7 +987,6 @@ void QDSDevice::updateByJsonData(const json& status)
 	{
 		bool pin_on = m_case_light;
 		if (json_get(status, pin_on, { "output_pin caselight", "value" }) && m_case_light != pin_on) {
-			is_update = true;
 			m_case_light = pin_on;
 		}
 	}
@@ -889,15 +995,15 @@ void QDSDevice::updateByJsonData(const json& status)
     {
 		bool pin_on = m_polar_cooler.load();
 		if (json_get(status, pin_on, { "output_pin polar_cooler", "value" }) && m_polar_cooler.load() != pin_on) {
-			is_update = true;
 			m_polar_cooler = pin_on;
-			//cj_4
+			//lp02
 			m_polar_cooler_dirty_for_ui = true;
 		}
 	}
 	extract(m_auxiliary_fan_speed, status, { "fan_generic auxiliary_cooling_fan", "speed" });
-	extract(m_chamber_fan_speed, status, { "fan_generic chamber_circulation_fan", "speed" });
+	extract(m_chamber_circulation_fan_speed, status, { "fan_generic chamber_circulation_fan", "speed" });
 	extract(m_cooling_fan_speed, status, { "fan_generic cooling_fan", "speed" });
+    extract(m_chamber_fan_speed, status, { "controller_fan chamber_fan", "rpm"});
 	extract(m_home_axes, status, { "toolhead", "homed_axes" });
 
     apply_gcode_move_speed_percent(*this, status, nullptr);
@@ -912,7 +1018,6 @@ void QDSDevice::updateByJsonData(const json& status)
 					new_list.push_back(obj.get<std::string>());
 			}
 			if (m_excluded_objects != new_list) {
-				is_update = true;
 				m_excluded_objects = std::move(new_list);
 			}
 		}
@@ -977,8 +1082,13 @@ void QDSDevice::updateBoxDataByJson(const json status)
 
         json_get(boxContainer, m_boxTemperature[i], { boxPrefix + "aht20_temp" });
         json_get(boxContainer, m_boxHumidity[i],    { boxPrefix + "aht20_humidity" });
-        json_get(boxContainer, m_boxState[i],       { boxPrefix + "dry_state" });
+        json_get(boxContainer, m_boxDryState[i],       { boxPrefix + "dry_state" });
         json_get(boxContainer, m_boxEndTime[i],     { boxPrefix + "end_time" });
+        json_get(boxContainer, m_boxDryTargetTemp[i],  { boxPrefix + "box_target_temp" });
+        json_get(boxContainer, m_boxOnline[i],      { boxPrefix + "is_online" });
+        //y87
+        json_get(boxContainer, m_box_error_status[i], { boxPrefix + "error_status" });
+        json_get(boxContainer, m_box_flow_state[i],   { boxPrefix + "flow_state" });
 
         for (int slotInBox = 0; slotInBox < kSlotsPerBox; ++slotInBox) {
             const int boxData_index = i * kSlotsPerBox + slotInBox;
@@ -1003,6 +1113,9 @@ void QDSDevice::updateBoxDataByJson(const json status)
             json_get(boxContainer, m_boxData[boxData_index].boxMinTemp, { fiPrefix + "box_min_temp" });
             json_get(boxContainer, m_boxData[boxData_index].boxMaxTemp, { fiPrefix + "box_max_temp" });
             json_get(boxContainer, m_boxData[boxData_index].filament_id, { fiPrefix + "filament_id" });
+            json_get(boxContainer, m_boxData[boxData_index].remainPercent, { fiPrefix + "filament_per" });
+            //lp02
+            json_get(boxContainer, m_boxData[boxData_index].read_rfid_state, { fiPrefix + "read_rfid_state" });
         }
     }
 
@@ -1019,6 +1132,10 @@ void QDSDevice::updateBoxDataByJson(const json status)
         json_get(ex, m_boxData[16].vendor, { "vendor_str" });
         json_get_str_array_first(ex, m_boxData[16].colorHexCode, { "color_rgb_str" });
         json_get(ex, m_boxData[16].filament_id, { "filament_id" });
+        json_get(ex, m_boxData[16].minTemp,    { "min_temp" });
+        json_get(ex, m_boxData[16].maxTemp,    { "max_temp" });
+        json_get(ex, m_boxData[16].boxMinTemp, { "box_min_temp" });
+        json_get(ex, m_boxData[16].boxMaxTemp, { "box_max_temp" });
     }
     m_boxData[16].hasMaterial = true;
 
@@ -1071,39 +1188,6 @@ void QDSDevice::updateBoxDataByJson(const json status)
     //y84
     if(!box_info_is_ready)
         box_info_is_ready = true;
-
-    //y83
-    std::string sig;
-    sig.reserve(384);
-    for (int i = 0; i < 17; ++i) {
-        const Filament& f = m_boxData[i];
-        sig += (f.hasMaterial ? '1' : '0');
-        sig += ':';
-        sig += std::to_string(f.filament_idex);
-        sig += ':';
-        sig += f.name;
-        sig += ':';
-        sig += f.type;
-        sig += ':';
-        sig += f.vendor;
-        sig += ':';
-        sig += f.colorHexCode;
-        sig += ';';
-    }
-    sig += std::to_string(m_box_count);
-    sig += '|';
-    sig += m_cur_slot;
-    sig += '|';
-    sig += (m_extruder_filament ? '1' : '0');
-    sig += '|';
-    sig += (m_auto_read_rfid ? '1' : '0');
-    sig += (m_init_detect ? '1' : '0');
-    sig += (m_auto_reload_detect ? '1' : '0');
-    if (sig != m_box_signature) {
-        m_box_signature = std::move(sig);
-        box_is_update = true;
-        is_update = true;
-    }
 }
 
 void QDSDevice::updateFilamentConfig()
@@ -1127,9 +1211,11 @@ void QDSDevice::updateFilamentConfig()
         const std::string printer_type = m_type;
         std::string nozzle_str;
         {
-            if (!m_nozzle_diameter.empty()) {
+            //y87
+            const float nozzle_diameter = m_nozzle_diameter.load();
+            if (nozzle_diameter > 0.f) {
                 std::ostringstream ns;
-                ns << std::fixed << std::setprecision(1) << m_nozzle_diameter.front();
+                ns << std::fixed << std::setprecision(1) << nozzle_diameter;
                 nozzle_str = ns.str();
             }
         }
@@ -1147,6 +1233,8 @@ void QDSDevice::updateFilamentConfig()
                 PresetWithVendorProfile printer_pvp(*printer_preset, printer_preset->vendor);
                 localCfg.push_back(Filament{});
                 for (const Preset &filament : bundle->filaments) {
+                    if(bundle->filaments.get_preset_base(filament) != &filament || !filament.is_system)
+                    continue;
                     PresetWithVendorProfile fil_pvp(filament, filament.vendor);
                     if (!is_compatible_with_printer(fil_pvp, printer_pvp))
                         continue;
@@ -1213,7 +1301,6 @@ template<typename T>
 bool QDSDevice::extract(T& target, const json& j, std::initializer_list<std::string> path)
 {
     if (json_get(j, target, path)) {
-        is_update = true;
         return true;
     }
     return false;
@@ -1222,14 +1309,18 @@ bool QDSDevice::extract(T& target, const json& j, std::initializer_list<std::str
 bool QDSDevice::extract_int_str(std::string& target, const json& j, std::initializer_list<std::string> path)
 {
     if (json_get_int_str(j, target, path)) {
-        is_update = true;
         return true;
     }
     return false;
 }
 
 std::vector<float> QDSDevice::getNozzleDiameter(){
-    return m_nozzle_diameter;
+    //y93 the value now lives in a single atomic, so the list is rebuilt on demand. An unknown
+    //diameter (0) comes back as an empty list, which is what the callers already treated as
+    //"fall back to 0.4" before the vector and the atomic were merged.
+    const float nozzle_diameter = m_nozzle_diameter.load();
+    if (nozzle_diameter <= 0.f) { return {}; }
+    return { nozzle_diameter };
 }
 
 //y79
@@ -1243,14 +1334,44 @@ void QDSDevice::updatePrinterStatusData(json& status){
     maker_job_state = status.contains("jobState") ? status["jobState"].get<std::string>() : maker_job_state;
     maker_job_progress = status.contains("progress") ? status["progress"].get<std::string>() : maker_job_progress;
 
-    if(maker_job_state == "Generating_Gcode"){
-        m_print_msg = maker_job_state + " layer : " + maker_job_progress;
-    } else if(maker_job_state == "SLICING_FINISHED"){
-        m_print_msg = maker_job_progress;
-    } else {
-        m_print_msg = maker_job_state + " : " + maker_job_progress + "%";
+//y86
+    MakerJobState job_state = stringToState(maker_job_state);
+
+    switch(job_state){
+        case MakerJobState::DOWNLOADINGMODEL:
+            m_print_msg = (boost::format(_u8L("%s: %s")) %stateToDisplayString(job_state) %maker_job_progress).str();
+            break;
+        case MakerJobState::LOADINGCONFIG:
+            m_print_msg = maker_job_progress; // Configuration information is being load
+            break;
+        case MakerJobState::BEGINSLICING:
+            m_print_msg = maker_job_progress;   // Service is beginning slicing; Generating walls...;Generating infill regions;Generating infill toolpath;Checking support necessity;
+            break;
+        case MakerJobState::GENERATINGGCODE:
+            m_print_msg = (boost::format(_u8L("%s, now layers: %s")) %stateToDisplayString(job_state) %maker_job_progress).str();
+            break;
+        case MakerJobState::EXPORTING3MF:
+            m_print_msg = maker_job_progress;   // Exporting 3MF file
+            break;
+        case MakerJobState::UPLOADING:
+            m_print_msg = (boost::format(_u8L("%s: %s")) %stateToDisplayString(job_state) %maker_job_progress).str();
+            break;
+        case MakerJobState::UPLOADSUCCESS:
+            m_print_msg = maker_job_progress;
+            break;
+        case MakerJobState::UPLOADURLSUCCESS:
+            m_print_msg = (boost::format(_u8L("%s: %s")) %stateToDisplayString(job_state) %maker_job_progress).str();
+            break;
+        case MakerJobState::DOWNLOADINGFILE:
+            m_print_msg = (boost::format(_u8L("%s: %s")) %stateToDisplayString(job_state) %maker_job_progress).str();
+            break;
+        case MakerJobState::CLOUDERROR:
+            m_print_msg = maker_job_progress;
+            break;
+        default:
+            m_print_msg = "";
+            break;
     }
-    is_update = true;
 
     if(status.contains("failCause") && !status["failCause"].empty()){
         BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << "some error is " << status << std::endl;
@@ -1278,6 +1399,8 @@ void QDSDevice::updateAllErrorData(json& jsonData)
     {
         std::lock_guard<std::mutex> lock(m_errorData_mtx);
         m_errorData.clear();
+        //lp02
+        m_needUpdateErrorData = true;
     }
     if (jsonData.contains("results") && jsonData["results"].is_array()) {
         for (auto& obj : jsonData["results"]) {
@@ -1317,7 +1440,6 @@ void QDSDevice::updateErrorDataSingle(json& jsonData, std::string event_value)
 
     if (errorData.event_value.empty() || errorData.event_value == "add") {
         m_errorData.push_back(errorData);
-        m_needUpdateErrorData = true;
     }
     else if(errorData.event_value == "update"){
         bool found = false;
@@ -1330,7 +1452,6 @@ void QDSDevice::updateErrorDataSingle(json& jsonData, std::string event_value)
         }
         if (!found)
             m_errorData.push_back(errorData);
-        m_needUpdateErrorData = true;
     } else if(errorData.event_value == "remove"){
         for (auto it = m_errorData.begin(); it != m_errorData.end(); ) {
             if (it->error_code == errorData.error_code) {
@@ -1340,6 +1461,8 @@ void QDSDevice::updateErrorDataSingle(json& jsonData, std::string event_value)
             }
         }
     }
+    //lp02
+    m_needUpdateErrorData = true;
     std::sort(m_errorData.begin(), m_errorData.end(),
         [](const QDSDeviceErrorData& a, const QDSDeviceErrorData& b) {
             return a.error_type < b.error_type;
@@ -1424,7 +1547,8 @@ void QDSDeviceManager::performHealthCheck() {
             bool needs_reconnect = false;
             std::string reason;
 
-            if (device->is_selected.load() && !device->is_net_device) {
+            //dk13
+            if (device->is_selected.load() && (!device->is_net_device || device->is_local_transitioned.load())) {
                 if (device->reconnecting.load()) {
                     continue;
                 }
@@ -1451,6 +1575,7 @@ void QDSDeviceManager::performHealthCheck() {
 
             if (needs_reconnect) {
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "[HealthCheck] Device " << device_id << "device name is " << device->m_name << " needs reconnect: " << reason << std::endl;
+                device->m_status = "offline";  // dk14
                 devices_to_reconnect.push_back(device_id);
             }
         }
@@ -1596,6 +1721,7 @@ void QDSDeviceManager::stopConnection(const std::string& device_id) {
 std::string QDSDeviceManager::addDevice(const std::string& dev_name, const std::string& dev_ip, const std::string& dev_url, const std::string& dev_type, const std::string& model_id) {
     std::string device_id;
     bool id_is_unique = false;
+    std::shared_ptr<QDSDevice> new_device;
 
     {
         std::lock_guard<std::mutex> lock(manager_mutex_);
@@ -1614,7 +1740,13 @@ std::string QDSDeviceManager::addDevice(const std::string& dev_name, const std::
         device->m_frp_url = "http://" + dev_url ;
 
         devices_[device_id] = device;
+        new_device = device;
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "[Manager] Device added: " << device_id << std::endl;
+    }
+
+    //y86
+    if (new_device) {
+        qds_bridge_attach_device(*new_device);
     }
 
     //y84
@@ -1631,13 +1763,18 @@ std::string QDSDeviceManager::addDevice(const std::string& dev_name, const std::
 bool QDSDeviceManager::addDevice(std::shared_ptr<QDSDevice> device)
 {
 	std::string device_id = device->m_id;
-	std::lock_guard<std::mutex> lock(manager_mutex_);
-	if (devices_.find(device_id) != devices_.end()) {
-		BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "device :" << device << "exit" << std::endl;
-		return false;
+	{
+		std::lock_guard<std::mutex> lock(manager_mutex_);
+		if (devices_.find(device_id) != devices_.end()) {
+			BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "device :" << device << "exit" << std::endl;
+			return false;
+		}
+
+		devices_[device_id] = device;
 	}
-    
-	devices_[device_id] = device;
+
+	//y86
+	qds_bridge_attach_device(*device);
 	return true;
 }
 
@@ -1649,6 +1786,9 @@ bool QDSDeviceManager::removeDevice(const std::string& device_id) {
         removed = devices_.erase(device_id) > 0;
     }
     if (removed) {
+        //y86
+        qds_bridge_detach_device(device_id);
+
         //cj_5 Clear Plater sync status badges after device removal
         GUI::wxGetApp().plater()->update_machine_sync_status();
         auto callback = getDeleteDeviceIDCallback();
@@ -1679,24 +1819,21 @@ void QDSDeviceManager::getAllErrorList(const std::string& device_id) {
     m_ws->getAllErrorList(device_id);
 }
 
-void QDSDeviceManager::sendCommand(const std::string& device_id, const std::string& script) {
-    m_ws->sendCommand(device_id, script);
+//dk14 
+bool QDSDeviceManager::sendCommand(const std::string& device_id, const json& params, const std::string& method, std::string& command_id) {
+    return m_ws->sendCommand(device_id, params, method, command_id);
 }
 
-bool QDSDeviceManager::sendCommand(const std::string& device_id, const std::string& scriptName, const std::string& script, const std::string& method) {
-    return m_ws->sendCommand(device_id, scriptName, script, method);
-}
-
-//y84
-bool QDSDeviceManager::sendCommand(const std::string& device_id, const json& params, const std::string& method) {
-    return m_ws->sendCommand(device_id, params, method);
-}
-
-void QDSDeviceManager::sendActionCommand(const std::string& device_id, const std::string& action_type) {
-    m_ws->sendActionCommand(device_id, action_type);
-}
-
+//dk14 Notify the UI of the success/failure ack and end the corresponding operation's waiting state.
 void QDSDeviceManager::handleDeviceMessage(const std::string& device_id, const json& message) {
+    if (message.contains("id") && (message.contains("result") || message.contains("error"))) {
+        std::function<void(const std::string&, const json&)> callback;
+        {
+            std::lock_guard<std::mutex> lock(callback_mutex_);
+            callback = command_ack_callback_;
+        }
+        if (callback) callback(device_id, message);
+    }
     std::shared_ptr<QDSDevice> device = getDevice(device_id);
     if (!device) {
         return;
@@ -1714,7 +1851,6 @@ void QDSDeviceManager::handleDeviceMessage(const std::string& device_id, const j
 
 void QDSDeviceManager::updateDeviceMsg(const std::string& device_id, const json& message) {
     std::string new_status;
-    bool is_update = false;
     bool is_file_info_update = false;
     bool resubscribe = false;
     std::shared_ptr<QDSDevice> device = nullptr;
@@ -1736,14 +1872,15 @@ void QDSDeviceManager::updateDeviceMsg(const std::string& device_id, const json&
                     
                     //y78
                     if(result["config_items"].contains("nozzle.diameter")){
-                        device->m_nozzle_diameter.clear();
-                        if (result["config_items"]["nozzle.diameter"].is_array()) {
-                            for (const auto& item : result["config_items"]["nozzle.diameter"]) {
-                                device->m_nozzle_diameter.push_back(std::stof(item.get<std::string>()));
-                            }
+                        //y87
+                        float nozzle_diameter = 0.0f;
+                        const json& nozzle_json = result["config_items"]["nozzle.diameter"];
+                        if (nozzle_json.is_array()) {
+                            if (!nozzle_json.empty()) { nozzle_diameter = std::stof(nozzle_json.front().get<std::string>()); }
                         } else {
-                            device->m_nozzle_diameter.push_back(std::stof(result["config_items"]["nozzle.diameter"].get<std::string>()));
+                            nozzle_diameter = std::stof(nozzle_json.get<std::string>());
                         }
+                        device->m_nozzle_diameter.store(nozzle_diameter);
                         //y84
                         if(result["config_items"].contains("user.alias")){
                             device->m_machine_name = result["config_items"]["user.alias"];
@@ -1760,7 +1897,7 @@ void QDSDeviceManager::updateDeviceMsg(const std::string& device_id, const json&
                 device->updateErrorDataForNotiry(result);
             } else if(message.at("method").get<std::string>() == "notify_status_update" && message.at("params").is_array()){
                 const json result = message.at("params").at(0);
-                updateDeviceData(device, result, new_status, is_update);
+                updateDeviceData(device, result, new_status);
             } else if(message["method"].get<std::string>() == "notify_klippy_ready"){
                 resubscribe = true;
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "[WS] Klippy ready, re-subscribe device " << device_id << std::endl;
@@ -1768,6 +1905,11 @@ void QDSDeviceManager::updateDeviceMsg(const std::string& device_id, const json&
                 device->m_status = "offline";
                 new_status = "offline";
                 BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "[WS] Klippy error" << " for device " << device_id << std::endl;
+            //y86
+            } else if(message["method"].get<std::string>() == "notify_cloud_job_state"){
+                json result = message.at("params").at(0);
+                if(result.contains("data"))    
+                    device->updatePrinterStatusData(result["data"]);
             }
         }
 
@@ -1796,7 +1938,7 @@ void QDSDeviceManager::updateDeviceMsg(const std::string& device_id, const json&
             if (message.at("result").contains("status")) {
                 const json& result = message.at("result").at("status");
 
-                updateDeviceData(device, result, new_status, is_update);
+                updateDeviceData(device, result, new_status);
             }
 
             if (message.at("result").contains("event") && message["result"]["event"].is_string()
@@ -1817,9 +1959,7 @@ void QDSDeviceManager::updateDeviceMsg(const std::string& device_id, const json&
             BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "[WS] Unauthorized error for device " << device_id << std::endl;
         }
         
-        if (is_update) {
-            device->last_update = std::chrono::steady_clock::now();
-        }
+        device->last_update = std::chrono::steady_clock::now();
     }
     
     // 触发回调
@@ -1832,12 +1972,6 @@ void QDSDeviceManager::updateDeviceMsg(const std::string& device_id, const json&
         sendSubscribeMessage(device_id);
     }
     
-    if (is_update) {
-        auto callback = getParameterUpdateCallback();
-        if (callback) {
-            callback(device_id);
-        }
-    }
 
     if(is_file_info_update){
         auto callback = getFileInfoUpdateCallback();
@@ -1848,8 +1982,7 @@ void QDSDeviceManager::updateDeviceMsg(const std::string& device_id, const json&
 
 void QDSDeviceManager::updateDeviceData(std::shared_ptr<QDSDevice>& device,
                                         const json& result,
-                                        std::string& new_status,
-                                        bool& is_update) {
+                                        std::string& new_status) {
 
     //cj_4
     // Capture pre-call state for diff detection.
@@ -1859,16 +1992,14 @@ void QDSDeviceManager::updateDeviceData(std::shared_ptr<QDSDevice>& device,
     // Delegate all Klipper status field parsing to device.
     device->updateByJsonData(result);
 
+    //y86
+    qds_bridge_sync_device(*device);
+
     // --- Post-processing that belongs to manager, not device ---
 
     // Status transition → report via connection callback.
     if (device->m_status != old_status) {
         new_status = device->m_status;
-    }
-
-    // y83
-    if (device->is_update.exchange(false)) {
-        is_update = true;
     }
 }
 
@@ -2095,6 +2226,8 @@ bool QDSDeviceManager::updateDeviceFileInfo(std::shared_ptr<QDSDevice>& device, 
                 }
                 plate_info.filament_weight = json_get_string(plate_item, "filament_weight");
                 plate_info.print_time = json_get_string(plate_item, "print_time");
+                //lp02
+                plate_info.print_time_seconds = json_get_string(plate_item, "print_time_seconds");
                 plate_info.nozzle_diameter = json_get_string(plate_item, "nozzle_diameter");
 
                 // Only strip .3mf extension; keep other extensions intact
@@ -2141,12 +2274,12 @@ bool QDSDeviceManager::updateDeviceFileInfo(std::shared_ptr<QDSDevice>& device, 
                         //y84
                         emplaced.thumbnailFromP2P = true;
                         emplaced.thumbnailLoaded  = true;
-                        BOOST_LOG_TRIVIAL(trace) << "QDSDeviceManager: use P2P thumbnail for "
+                        BOOST_LOG_TRIVIAL(info) << "QDSDeviceManager: use P2P thumbnail for "
                             << p2pKey << " (" << it->second.size() << " bytes)";
                     } else if (thumb_carried) {
-                        BOOST_LOG_TRIVIAL(trace) << "QDSDeviceManager: reuse device-cached thumbnail for " << p2pKey;
+                        BOOST_LOG_TRIVIAL(error) << "QDSDeviceManager: reuse device-cached thumbnail for " << p2pKey;
                     } else {
-                        BOOST_LOG_TRIVIAL(trace) << "QDSDeviceManager: no P2P thumbnail for "
+                        BOOST_LOG_TRIVIAL(error) << "QDSDeviceManager: no P2P thumbnail for "
                             << p2pKey << " (available=" << thumb_map.size();
                     }
             } else if (!thumb_carried) {
@@ -2229,6 +2362,9 @@ void QDSDeviceManager::updateDeviceStatus(const std::string& device_id, std::str
         if (dev_it != devices_.end()) {
             if (!new_status.empty() && dev_it->second->m_status != new_status) {
                 dev_it->second->m_status = new_status;
+                
+                //y86
+                qds_bridge_sync_device(*dev_it->second);
                 should_callback = true;
             }
         }
@@ -2296,16 +2432,22 @@ void QDSDeviceManager::setSelected(const std::string& device_id){
         }
         device = dev_it->second;
         device->is_selected = true;
-        //cj_4
-        device->m_polar_cooler_dirty_for_ui = true;
     }
+
+    //y86
+    qds_bridge_select_device(device_id);
 }
 
 void QDSDeviceManager::unSelected(){
-    std::lock_guard<std::mutex> lock(manager_mutex_);
-    for (auto [device_id, device] : devices_) {
-        device->is_selected = false;
+    {
+        std::lock_guard<std::mutex> lock(manager_mutex_);
+        for (auto [device_id, device] : devices_) {
+            device->is_selected = false;
+        }
     }
+
+    //y86
+    qds_bridge_select_device("");
 }
 
 //y76
@@ -2320,54 +2462,6 @@ std::vector<NetDevice> QDSDeviceManager::getNetDevices(){
     return net_devices;
 }
 #endif
-
-void QDSDeviceManager::upBoxInfoToBoxMsg(std::shared_ptr<QDSDevice>& device){
-    std::vector<int> slot_state(17);
-    std::vector<int> slot_id(17);
-    std::vector<std::string> filament_id(17);
-    std::vector<std::string> filament_colors(17);
-    std::vector<std::string> filament_type(17);
-    std::string box_list_preset_name;
-    int box_count = 0;
-    int auto_reload_detect = 0;
-
-    if(device == nullptr)
-        return;
-    
-    {
-        std::lock_guard<std::mutex> lock(manager_mutex_);
-        for (int i = 0; i < 17; ++i) {
-            if (device->m_boxData[i].hasMaterial) {
-                slot_state[i] = device->m_boxData[i].hasMaterial;
-                slot_id[i] = i;
-                filament_type[i] = device->m_boxData[i].type;
-                filament_colors[i] = device->m_boxData[i].colorHexCode;
-                filament_id[i] = device->m_boxData[i].filament_id;
-            }
-        }
-        box_count = device->m_box_count;
-        auto_reload_detect = device->m_auto_reload_detect;
-        box_list_preset_name = device->m_type;
-    }
-
-    GUI::wxGetApp().sidebar().update_sync_status(device, /*defer_combo_refresh=*/true);
-
-    wxGetApp().plater()->box_msg.slot_state = slot_state;
-    wxGetApp().plater()->box_msg.filament_id = filament_id;
-    wxGetApp().plater()->box_msg.filament_colors = filament_colors;
-    wxGetApp().plater()->box_msg.box_count = box_count;
-    wxGetApp().plater()->box_msg.filament_type = filament_type;
-    wxGetApp().plater()->box_msg.slot_id = slot_id;
-    wxGetApp().plater()->box_msg.auto_reload_detect = auto_reload_detect;
-    wxGetApp().plater()->box_msg.box_list_preset_name = box_list_preset_name;
-    //y78
-    if(box_count > 0)
-        wxGetApp().plater()->sidebar().box_list_printer_ip = device->m_ip;
-    else
-        wxGetApp().plater()->sidebar().box_list_printer_ip = "";
-
-    GUI::wxGetApp().sidebar().load_box_list();
-}
 
 //y84
 static bool p2p_reply_is_error(const std::string& text)
@@ -2453,8 +2547,6 @@ void QDSDeviceManager::fetchModelThumbnailsP2P(std::shared_ptr<QDSDevice> device
     thumbOpt.reassemble_by_sequence = false;
     thumbOpt.strip_chunk_header     = true;
 
-    BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] fetchModelThumbnailsP2P enter: device_id=" << device_id
-                             << " reqs=" << thumb_reqs.size() << " gen=" << gen;
     for (const auto& req : thumb_reqs) {
         if (device->m_file_gen.load() != gen)
             return;
@@ -2463,7 +2555,6 @@ void QDSDeviceManager::fetchModelThumbnailsP2P(std::shared_ptr<QDSDevice> device
             return;
         }
 
-        BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] fetch start: file=" << req.first << " plate=" << req.second;
         std::vector<char> data;
         bool              ok       = false;
         bool              timedOut = false;
@@ -2474,8 +2565,7 @@ void QDSDeviceManager::fetchModelThumbnailsP2P(std::shared_ptr<QDSDevice> device
             timedOut = thumb.timed_out;
             data     = std::move(thumb.data);
         }
-        BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] fetch done: file=" << req.first << " plate=" << req.second
-                                 << " ok=" << ok << " timedOut=" << timedOut << " bytes=" << data.size();
+
         if (!ok) {
             if (!timedOut) {
                 BOOST_LOG_TRIVIAL(warning) << "QDSDeviceManager: thumbnail send failed for "
@@ -2510,16 +2600,11 @@ void QDSDeviceManager::fetchModelThumbnailsP2P(std::shared_ptr<QDSDevice> device
                 if (wrote) break;
             }
         }
-        BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] write back: file=" << req.first << " plate=" << req.second
-                                 << " wrote=" << wrote << " bytes=" << data.size()
-                                 << (wrote ? (" name=" + wrote_file_name) : " (no matching plate in device->file_info)");
 
         if (wrote && device->m_file_gen.load() == gen) {
             std::vector<uint8_t> png;
             png.assign(data.begin(), data.end());
             auto thumb_cb = getFileThumbnailReadyCallback();
-            BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] thumb_cb=" << (thumb_cb ? "registered" : "null(fallback full refresh)")
-                                     << " name=" << wrote_file_name << " png_bytes=" << png.size();
             if (thumb_cb) {
                 qds_call_after_safe([thumb_cb, device_id, wrote_file_name, png, gen, this]() {
                     auto dev = getDevice(device_id);
@@ -2628,8 +2713,6 @@ void QDSDeviceManager::fetchTimelapseThumbnailsP2P(std::shared_ptr<QDSDevice> de
     thumbOpt.reassemble_by_sequence = false;
     thumbOpt.strip_chunk_header     = true;
 
-    BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] fetchTimelapseThumbnailsP2P enter: device_id=" << device_id
-                             << " reqs=" << jpg_reqs.size() << " gen=" << gen;
     for (const auto& jpgReq : jpg_reqs) {
         if (device->m_file_gen.load() != gen)
             return;
@@ -2648,8 +2731,7 @@ void QDSDeviceManager::fetchTimelapseThumbnailsP2P(std::shared_ptr<QDSDevice> de
             timedOut = thumb.timed_out;
             data     = std::move(thumb.data);
         }
-        BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] fetch done: timelapse jpgReq=" << jpgReq
-                                 << " ok=" << ok << " timedOut=" << timedOut << " bytes=" << data.size();
+
         if (!ok) {
             if (!timedOut) {
                 BOOST_LOG_TRIVIAL(warning) << "QDSDeviceManager: timelapse thumbnail send failed for "
@@ -2682,8 +2764,6 @@ void QDSDeviceManager::fetchTimelapseThumbnailsP2P(std::shared_ptr<QDSDevice> de
                 }
             }
         }
-        BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] write back: timelapse jpgReq=" << jpgReq
-                                 << " wrote=" << wrote << " bytes=" << data.size();
 
         if (wrote && device->m_file_gen.load() == gen) {
             std::vector<uint8_t> jpg;
@@ -2699,8 +2779,6 @@ void QDSDeviceManager::fetchTimelapseThumbnailsP2P(std::shared_ptr<QDSDevice> de
                 }
             }
             auto thumb_cb = getFileThumbnailReadyCallback();
-            BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] thumb_cb(timelapse)=" << (thumb_cb ? "registered" : "null(fallback full refresh)")
-                                     << " name=" << wrote_file_name << " jpg_bytes=" << jpg.size();
             if (thumb_cb) {
                 qds_call_after_safe([thumb_cb, device_id, wrote_file_name, jpg, gen, this]() {
                     auto dev = getDevice(device_id);
@@ -2730,15 +2808,11 @@ void QDSDeviceManager::getFileInfo(const std::string& device_id){
     if(device && device->active_p2p){
         new std::thread([this, device_id, gen](){
             std::shared_ptr<QDSDevice> device = getDevice(device_id);
-            if (!device) return;
-            BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] getFileInfo P2P path start: device_id=" << device_id
-                                     << " gen=" << gen << " active_p2p=" << device->active_p2p.load();
-
+            if (!device) 
+                return;
             std::vector<std::pair<std::string, std::string>> p2p_thumb_reqs;
             std::string p2p_text;
             bool has_p2p_result = getFileInfoViaP2P(device, p2p_thumb_reqs, p2p_text);
-            BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] model list fetched: has_p2p_result=" << has_p2p_result
-                                     << " p2p_thumb_reqs=" << p2p_thumb_reqs.size();
             std::vector<std::pair<std::string, std::string>> model_reqs_to_fetch;
             json bodyJson;
             if (has_p2p_result && device->m_file_gen.load() == gen) {
@@ -2760,9 +2834,6 @@ void QDSDeviceManager::getFileInfo(const std::string& device_id){
                     }
                     device->m_file_info_load_failed = false;
                     model_reqs_to_fetch = collectMissingModelThumbRequests(device, p2p_thumb_reqs);
-                    BOOST_LOG_TRIVIAL(trace) << "[P2P_THUMB] missing model thumbs to fetch=" << model_reqs_to_fetch.size();
-                } else {
-                    BOOST_LOG_TRIVIAL(error) << "getFileInfo: updateDeviceFileInfo rejected model list, keep existing";
                 }
                 auto file_cb = getFileInfoUpdateCallback();
                 if (file_cb) file_cb(device_id);
@@ -2888,7 +2959,7 @@ void QDSDeviceManager::getFileInfo(const std::string& device_id){
                 }
             }
             catch (const std::exception& error) {
-                BOOST_LOG_TRIVIAL(trace) << "timelapse json error " << error.what();
+                BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << "timelapse json error " << error.what();
                 if (device->m_file_gen.load() == gen)
                     device->m_timelapse_info_load_failed = true;
             }
@@ -3005,10 +3076,6 @@ bool QDSDeviceManager::updateDeviceTimelapseFileInfo(std::shared_ptr<QDSDevice>&
                     (const unsigned char *)p2pIt->second.data(),
                     (const unsigned char *)p2pIt->second.data() + p2pIt->second.size());
                 info.thumbnailLoaded = true;
-                BOOST_LOG_TRIVIAL(trace) << "QDSDeviceManager: use P2P timelapse thumbnail "
-                                         << jpg_name << " (" << p2pIt->second.size() << " bytes)";
-            } else if (tl_thumb_carried) {
-                BOOST_LOG_TRIVIAL(trace) << "QDSDeviceManager: reuse device-cached timelapse thumbnail " << jpg_name;
             }
 
 
@@ -3020,7 +3087,7 @@ bool QDSDeviceManager::updateDeviceTimelapseFileInfo(std::shared_ptr<QDSDevice>&
         }
     }
     catch (const std::exception& err) {
-        BOOST_LOG_TRIVIAL(trace) << "timelapse directory json error " << err.what();
+        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << "timelapse directory json error " << err.what();
     }
 
     {

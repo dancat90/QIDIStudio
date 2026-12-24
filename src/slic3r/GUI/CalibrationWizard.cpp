@@ -11,6 +11,8 @@
 
 #include "DeviceCore/DevInfo.h"
 #include "DeviceCore/DevManager.h"
+#include "DeviceCore/DevNozzleSystem.h"
+#include "libslic3r/Log.hpp"
 
 //w29
 #include "MainFrame.hpp"
@@ -256,8 +258,6 @@ void PressureAdvanceWizard::update(MachineObject* obj)
             cali_info.nozzle_diameter = obj->GetExtderSystem()->GetNozzleDiameter(0);
             cali_info.use_extruder_id        = false;
             cali_info.use_nozzle_volume_type = false;
-
-            CalibUtils::emit_get_PA_calib_infos(cali_info);
         }
     }
 }

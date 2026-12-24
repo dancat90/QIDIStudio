@@ -1,14 +1,45 @@
 #include "DeviceErrorDialog.hpp"
 #include "HMS.hpp"
 
+#include "DeviceManager.hpp"
+#include "DeviceCore/DevManager.h"
 #include "Widgets/Button.hpp"
 #include "GUI_App.hpp"
 #include "MainFrame.hpp"
 #include "ReleaseNote.hpp"
 
+#include <wx/modalhook.h>
+#include "libslic3r/Log.hpp"
+
 namespace Slic3r {
 namespace GUI
 {
+
+wxDEFINE_EVENT(EVT_ELEVATE_ERROR_DIALOG, wxCommandEvent);
+
+// Detects when any OTHER dialog is about to enter its modal loop. A pre-existing
+// non-modal error dialog would otherwise be disabled by that dialog's
+// wxWindowDisabler (visible-but-dead). We post an event so the error dialog can
+// re-enable itself and nest its own ShowModal() on top, staying both on-top and
+// interactive across Win/macOS/GTK.
+class ErrorDialogModalHook : public wxModalDialogHook
+{
+public:
+    explicit ErrorDialogModalHook(DeviceErrorDialog* dlg) : m_dlg(dlg) {}
+
+    int Enter(wxDialog* dialog) override
+    {
+        if (dialog != m_dlg && m_dlg->IsShown() && !m_dlg->IsModal() && !m_dlg->m_elevate_pending) {
+            m_dlg->m_elevate_pending = true;
+            wxCommandEvent event(EVT_ELEVATE_ERROR_DIALOG);
+            wxPostEvent(m_dlg, event);
+        }
+        return wxID_NONE;
+    }
+
+private:
+    DeviceErrorDialog* m_dlg{nullptr};
+};
 
 static std::unordered_set<std::string> message_containing_retry{
     "0701-8004",
@@ -22,7 +53,7 @@ static std::unordered_set<std::string> message_containing_retry{
 };
 
 DeviceErrorDialog::DeviceErrorDialog(MachineObject* obj, wxWindow* parent, wxWindowID id, const wxString& title, const wxPoint& pos, const wxSize& size, long style)
-    :DPIDialog(parent, id, title, pos, size, style), m_obj(obj)
+    : DPIDialog(parent, id, title, pos, size, style), m_dev_id(obj ? obj->get_dev_id() : std::string())
 {
     std::string icon_path = (boost::format("%1%/images/QIDIStudioTitle.ico") % resources_dir()).str();
     SetIcon(wxIcon(encode_path(icon_path.c_str()), wxBITMAP_TYPE_ICO));
@@ -84,16 +115,35 @@ DeviceErrorDialog::DeviceErrorDialog(MachineObject* obj, wxWindow* parent, wxWin
 
     Bind(wxEVT_WEBREQUEST_STATE, &DeviceErrorDialog::on_webrequest_state, this);
     Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent &e){
-        if (m_obj) { m_obj->command_clean_print_error_uiop(m_obj->print_error); }
+        if (!m_uiop_sent) {
+            if (MachineObject* machine = get_machine_object()) {
+                m_uiop_sent = true;
+                machine->command_clean_print_error_uiop(m_error_code);
+            }
+        }
+        if (!IsModal()) {
+            Destroy();
+            return;
+        }
         e.Skip();
     });
 
     m_request_timer = new wxTimer(this);
     Bind(wxEVT_TIMER, &DeviceErrorDialog::on_request_timeout, this, m_request_timer->GetId());
+
+    Bind(EVT_ELEVATE_ERROR_DIALOG, &DeviceErrorDialog::elevate_to_modal, this);
+    m_modal_hook = new ErrorDialogModalHook(this);
+    m_modal_hook->Register();
 }
 
 DeviceErrorDialog::~DeviceErrorDialog()
 {
+    if (m_modal_hook) {
+        m_modal_hook->Unregister();
+        delete m_modal_hook;
+        m_modal_hook = nullptr;
+    }
+
     if (m_request_timer) {
         m_request_timer->Stop();
         m_request_timer->Disconnect();
@@ -109,6 +159,16 @@ DeviceErrorDialog::~DeviceErrorDialog()
     m_error_picture->SetBitmap(wxBitmap());
 }
 
+MachineObject* DeviceErrorDialog::get_machine_object() const
+{
+    if (m_dev_id.empty()) { return nullptr; }
+
+    DeviceManager* dev_manager = wxGetApp().getDeviceManager();
+    if (!dev_manager) { return nullptr; }
+    if (MachineObject* obj = dev_manager->get_user_machine(m_dev_id)) { return obj; }
+    return dev_manager->get_local_machine(m_dev_id);
+}
+
 void DeviceErrorDialog::on_request_timeout(wxTimerEvent& event)
 {
     if (m_request_cancelled.load()) { return; }
@@ -119,6 +179,8 @@ void DeviceErrorDialog::on_request_timeout(wxTimerEvent& event)
 
 void DeviceErrorDialog::on_webrequest_state(wxWebRequestEvent& evt)
 {
+    BOOST_LOG_TRIVIAL(trace) << "monitor: monitor_panel web request state = " << evt.GetState();
+
     m_request_cancelled.store(true);
     clear_request_timer();
 
@@ -170,11 +232,10 @@ void DeviceErrorDialog::init_button(ActionButton style, wxString buton_text)
     print_error_button->SetCornerRadius(FromDIP(5));
     print_error_button->Hide();
     m_button_list[style] = print_error_button;
-    m_button_list[style]->Bind(wxEVT_LEFT_DOWN, [this, style](wxMouseEvent& e)
-        {
-            this->on_button_click(style);
-            e.Skip();
-        });
+    m_button_list[style]->Bind(wxEVT_LEFT_UP, [this, style](wxMouseEvent &e) {
+        this->on_button_click(style);
+        e.Skip();
+    });
 }
 
 void DeviceErrorDialog::init_button_list()
@@ -200,11 +261,12 @@ void DeviceErrorDialog::init_button_list()
     init_button(RETRY_PROBLEM_SOLVED, _L("Retry (problem solved)"));
     init_button(CANCLE, _L("Cancle"));
     init_button(STOP_DRYING, _L("Stop Drying"));
-    init_button(PROCEED, _L("Proceed"));    
+    init_button(PROCEED, _L("Proceed"));
     init_button(OK_JUMP_RACK, "OK");
     init_button(ABORT, _L("Abort"));
     init_button(DISABLE_PURIFICATION, _L("Disable Purification for This Print"));
     init_button(DONT_REMIND_NEXT_TIME, _L("Don't Remind Me"));
+    init_button(AMS_RESUME_REMIND, _L("Ignore. Don't Remind Next Time"));
 
     init_button(DBL_CHECK_CANCEL, _L("Cancel"));
     init_button(DBL_CHECK_DONE, _L("Done"));
@@ -232,98 +294,152 @@ wxString DeviceErrorDialog::parse_error_level(int error_code)
 }
 
 static const std::unordered_set<string> s_jump_liveview_error_codes = { "0300-8003", "0300-8002", "0300-800A"};
-// cj_5: standalone helper, was MachineObject::get_error_code_str
-static std::string format_error_code_str(int error_code)
+
+void DeviceErrorDialog::apply_result(const HMSResult& r)
 {
-    if (error_code < 0) return std::string();
-    char buf[32];
-    ::sprintf(buf, "%08X", error_code);
-    std::string s(buf);
-    if (s.size() > 4) s.insert(4, "-");
-    return s;
-}
+    const std::string error_str   = MachineObject::get_error_code_str(m_error_code);
+    const wxString    error_level = parse_error_level(m_error_code);
 
-wxString DeviceErrorDialog::show_error_code(int error_code)
-{
-    if (m_error_code == error_code) { return wxEmptyString;}
+    wxString error_msg = r.text;
+    if (r.status == HMSStatus::Loading)      error_msg = _L("Loading error details ...");
+    else if (r.status == HMSStatus::Failed)  error_msg = _L("Unable to load error details.");
+    else if (error_msg.IsEmpty())            error_msg = _L("Unknown error.");
 
-    // cj_5: resolve dev_id_type from obj or stored prefix for QDSDevice display-only mode
-    const std::string dev_id_type = m_obj
-        ? m_obj->get_dev_id().substr(0, 3)
-        : m_dev_id_type;
-
-    /* error code str*/
-    std::string error_str = m_obj ? m_obj->get_error_code_str(error_code) : format_error_code_str(error_code);
-    m_error_code = error_code;
-
-    // cj_5: use HMS public overloads directly with dev_id_type when m_obj is null (QDSDevice mode)
-    if (m_obj) {
-        if (wxGetApp().get_hms_query()->is_internal_error(m_obj, error_code)) { return wxEmptyString; }
-    } else if (!dev_id_type.empty()) {
-        if (wxGetApp().get_hms_query()->is_internal_error(dev_id_type, error_code)) { return wxEmptyString; }
-    }
-
-    /* error code message*/
-    wxString error_msg;
-    if (m_obj) {
-        error_msg = wxGetApp().get_hms_query()->query_print_error_msg(m_obj, error_code);
-    } else {
-        error_msg = wxGetApp().get_hms_query()->query_print_error_msg(dev_id_type, error_code);
-    }
-    if (error_msg.IsEmpty()) { error_msg = _L("Unknown error.");}
-
-    /* parse error level */
-    wxString error_level = parse_error_level(error_code);
-
-    /* error_str is old error code*/
-    error_msg = m_error_msg;
     if (message_containing_retry.count(error_str)) {
         std::vector<int> pseudo_button = convert_to_pseudo_buttons(error_str);
-
         update_contents(error_level, error_msg, error_str, wxEmptyString, pseudo_button);
     } else {
         std::vector<int> used_button;
-
-
-        wxString error_image_url;
-        if (m_obj) {
-            error_image_url = wxGetApp().get_hms_query()->query_print_image_action(m_obj, error_code, used_button);
-        } else if (!dev_id_type.empty()) {
-            error_image_url = wxGetApp().get_hms_query()->query_print_image_action(dev_id_type, error_code, used_button);
+        wxString         error_image_url;
+        if (r.status == HMSStatus::Ready) {
+            HMSResult action    = wxGetApp().get_hms_query_mgr()->query_action(m_dev_id, m_error_code);
+            used_button         = action.actions;
+            error_image_url     = action.image_url;
         }
-        if (s_jump_liveview_error_codes.count(error_str)) { used_button.emplace_back(DeviceErrorDialog::JUMP_TO_LIVEVIEW); }
-
+        if (s_jump_liveview_error_codes.count(error_str)) { used_button.emplace_back(DeviceErrorDialog::JUMP_TO_LIVEVIEW); } // special case
         update_contents(error_level, error_msg, error_str, error_image_url, used_button);
     }
 
     wxGetApp().UpdateDlgDarkUI(this);
-    Show();
-    Raise();
+}
+
+void DeviceErrorDialog::apply_loading()
+{
+    const std::string error_str = MachineObject::get_error_code_str(m_error_code);
+    const wxString    show_time = wxDateTime::Now().Format("%H%M%d");
+
+    m_error_code_label->SetMaxSize(wxSize(FromDIP(300), -1));
+    m_error_code_label->SetMinSize(wxSize(FromDIP(300), -1));
+    m_error_code_label->SetLabelText(wxString::Format("[%S %S]", wxString::FromUTF8(error_str), show_time));
+
+    m_error_msg_label->SetMaxSize(wxSize(FromDIP(300), -1));
+    m_error_msg_label->SetMinSize(wxSize(FromDIP(300), -1));
+    m_error_msg_label->SetLabelText(_L("Loading error details ..."));
+
+    SetTitle(parse_error_level(m_error_code));
+
+    const MachineObject* obj           = get_machine_object();
+    const bool           reserve_image = obj && !obj->m_print_error_img_id.empty();
+    if (m_error_picture) {
+        if (reserve_image) {
+            m_error_picture->SetBitmap(get_default_loading_image());
+            m_error_picture->Show();
+        } else {
+            m_error_picture->Hide();
+        }
+    }
+
+    m_scroll_area->Layout();
+    const int text_h = m_error_msg_label->GetBestSize().y;
+    if (text_h < FromDIP(360)) {
+        const int extra = reserve_image ? FromDIP(220) : FromDIP(50);
+        m_scroll_area->SetMinSize(wxSize(FromDIP(320), text_h + extra));
+    } else {
+        m_scroll_area->SetMinSize(wxSize(FromDIP(320), FromDIP(340)));
+    }
+
+    Layout();
+    Fit();
+}
+
+void DeviceErrorDialog::handle_hms_result(const HMSResult& r)
+{
+    if (IsBeingDeleted()) { return; }
+    if (r.status == HMSStatus::Ready && r.is_internal) { Close(); return; }
+
+    if (r.status == HMSStatus::Loading)
+        apply_loading();
+    else
+        apply_result(r);
+
+    show_error_dialog();
+}
+
+static bool is_other_modal_dialog_shown(const DeviceErrorDialog *error_dialog)
+{
+    for (wxWindowList::compatibility_iterator node = wxTopLevelWindows.GetFirst(); node != nullptr; node = node->GetNext()) {
+        auto *dialog = dynamic_cast<wxDialog *>(node->GetData());
+        if (dialog != nullptr && dialog != error_dialog && dialog->IsShown() && dialog->IsModal()) { return true; }
+    }
+
+    return false;
+}
+
+void DeviceErrorDialog::show_error_dialog()
+{
+    if (IsModal()) {
+        Raise();
+        return;
+    }
+
 #ifdef __WXOSX__
     SetWindowStyleFlag(GetWindowStyleFlag() | wxSTAY_ON_TOP);
 #endif
 
-    this->RequestUserAttention(wxUSER_ATTENTION_ERROR);
-    return error_msg;
-}
-
-void DeviceErrorDialog::show_error(const wxString& error_code)
-{
-    if (m_error_code_str == error_code) { 
+    // Another modal dialog already owns the event loop: showing non-modally now
+    // would leave us disabled (visible-but-dead), so become the top nested modal.
+    if (is_other_modal_dialog_shown(this)) {
+        Enable(true);
+        Raise();
+        ShowModal();
+        Destroy();
         return;
     }
-    m_error_code_str = error_code;
-    std::vector<int> used_button;
-    used_button.push_back(OK_BUTTON);
-    update_contents("", m_error_msg, m_error_code_str, "", used_button);
-	wxGetApp().UpdateDlgDarkUI(this);
-	Show();
-	Raise();
-#ifdef __WXOSX__
-	SetWindowStyleFlag(GetWindowStyleFlag() | wxSTAY_ON_TOP);
-#endif
 
-	this->RequestUserAttention(wxUSER_ATTENTION_ERROR);
+    Show();
+    Raise();
+    this->RequestUserAttention(wxUSER_ATTENTION_ERROR);
+}
+
+void DeviceErrorDialog::elevate_to_modal(wxCommandEvent& event)
+{
+    m_elevate_pending = false;
+
+    if (!IsShown() || IsModal()) { return; }
+
+    // The other dialog's ShowModal() disabled us via wxWindowDisabler; re-enable,
+    // rise above it, and take over as the active nested modal so we stay closable.
+    Enable(true);
+    Raise();
+    ShowModal();
+    Destroy();
+}
+
+wxString DeviceErrorDialog::show_error_code(int error_code)
+{
+    if (m_error_code == error_code) { return wxEmptyString; }
+    m_error_code = error_code;
+    m_uiop_sent = false;
+
+    HMSResult r = wxGetApp().get_hms_query_mgr()->query_error(
+        m_dev_id, error_code, [this](const HMSResult& r) { handle_hms_result(r); }, m_hms_sub);
+
+    // fail-open: suppress only a KNOWN internal error (Ready). m_hms_sub is empty here, so
+    // nothing is subscribed and the dialog is never shown.
+    if (r.status == HMSStatus::Ready && r.is_internal) { return wxEmptyString; }
+
+    handle_hms_result(r);
+    return r.text;
 }
 
 std::vector<int> DeviceErrorDialog::convert_to_pseudo_buttons(std::string error_str)
@@ -353,7 +469,7 @@ wxBitmap DeviceErrorDialog::get_default_loading_image()
     dc.SetBackground(wxBrush(wxColour(238, 238, 238))); // gray300
     dc.Clear();
 
-    ScalableBitmap icon = ScalableBitmap(this, " ", 80);
+    ScalableBitmap icon = ScalableBitmap(this, "dev_hms_diag_loading", 80);
     wxBitmap icon_bmp = icon.bmp();
     if (icon_bmp.IsOk()) {
         int ix = (w - icon_bmp.GetWidth()) / 2;
@@ -405,12 +521,13 @@ wxBitmap DeviceErrorDialog::get_default_error_image()
 
 bool DeviceErrorDialog::get_fail_snapshot_from_cloud()
 {
-    if (!m_obj || m_obj->m_print_error_img_id.empty()) { return false; }
+    const MachineObject* obj = get_machine_object();
+    if (!obj || obj->m_print_error_img_id.empty()) { return false; }
 
     NetworkAgent* agent = GUI::wxGetApp().getAgent();
     if (!agent) { return false; }
 
-    int ret = agent->get_hms_snapshot(m_obj->get_dev_id(), m_obj->m_print_error_img_id,
+    int ret = agent->get_hms_snapshot(m_dev_id, obj->m_print_error_img_id,
     [this](std::string body, int status) {
         if (status == 200) {
             wxMemoryInputStream stream(body.data(), body.size());
@@ -454,13 +571,15 @@ bool DeviceErrorDialog::get_fail_snapshot_from_local(const wxString& image_url)
         return false;
     }
 
-    const wxImage& img = wxGetApp().get_hms_query()->query_image_from_local(image_url);
+    const wxImage& img = wxGetApp().get_hms_query_mgr()->query_image_from_local(image_url);
     if (!img.IsOk() && image_url.Contains("http"))
     {
         web_request = wxWebSession::GetDefault().CreateRequest(this, image_url);
+        BOOST_LOG_TRIVIAL(trace) << "monitor: create new webrequest, state = " << web_request.GetState();
         if (web_request.GetState() == wxWebRequest::State_Idle) {
             web_request.Start();
         }
+        BOOST_LOG_TRIVIAL(trace) << "monitor: start new webrequest, state = " << web_request.GetState();
     }
     else
     {
@@ -528,7 +647,6 @@ void DeviceErrorDialog::update_contents(const wxString& title, const wxString& t
     }
     else if (get_fail_snapshot_from_local(image_url))
     {
-
         m_error_picture->Show();
     }
     else
@@ -553,11 +671,13 @@ void DeviceErrorDialog::update_contents(const wxString& title, const wxString& t
 
     /* update layout*/
     {
+        const MachineObject* obj = get_machine_object();
+
         m_scroll_area->Layout();
         auto text_size = m_error_msg_label->GetBestSize();
         if (text_size.y < FromDIP(360))
         {
-            if (!image_url.empty() || (m_obj && !m_obj->m_print_error_img_id.empty()))
+            if (!image_url.empty() || (obj && !obj->m_print_error_img_id.empty()))
             {
                 m_scroll_area->SetMinSize(wxSize(FromDIP(320), text_size.y + FromDIP(220)));
             }
@@ -578,48 +698,57 @@ void DeviceErrorDialog::update_contents(const wxString& title, const wxString& t
 
 void DeviceErrorDialog::on_button_click(ActionButton btn_id)
 {
+    // Resolved once per click: the machine may already be gone, in which case the
+    // printer commands below are silently dropped while navigation still works.
+    MachineObject* obj = get_machine_object();
+    if (!obj) {
+        BOOST_LOG_TRIVIAL(warning) << "DeviceErrorDialog: machine is gone, drop action " << btn_id;
+    }
+
     switch (btn_id) {
     case DeviceErrorDialog::RESUME_PRINTING: {
-        if (m_obj) m_obj->command_hms_resume(std::to_string(m_error_code), m_obj->job_id_);
+        if (obj) { obj->command_hms_resume(std::to_string(m_error_code), obj->job_id_); }
         break;
     }
     case DeviceErrorDialog::RESUME_PRINTING_DEFECTS: {
-        if (m_obj) m_obj->command_hms_resume(std::to_string(m_error_code), m_obj->job_id_);
+        if (obj) { obj->command_hms_resume(std::to_string(m_error_code), obj->job_id_); }
         break;
     }
     case DeviceErrorDialog::RESUME_PRINTING_PROBELM_SOLVED: {
-        if (m_obj) m_obj->command_hms_resume(std::to_string(m_error_code), m_obj->job_id_);
+        if (obj) { obj->command_hms_resume(std::to_string(m_error_code), obj->job_id_); }
         break;
     }
     case DeviceErrorDialog::STOP_PRINTING: {
-        if (m_obj) m_obj->command_hms_stop(std::to_string(m_error_code), m_obj->job_id_);
+        if (obj) { obj->command_hms_stop(std::to_string(m_error_code), obj->job_id_); }
         break;
     }
     case DeviceErrorDialog::CHECK_ASSISTANT: {
-        wxGetApp().mainframe->m_monitor->jump_to_HMS();
+        wxGetApp().mainframe->m_monitor->jump_to_HMS(); // go to assistant page
         break;
     }
     case DeviceErrorDialog::FILAMENT_EXTRUDED: {
-        if (m_obj) m_obj->command_ams_control("done");
+        if (obj) { obj->command_ams_control("done"); }
         break;
     }
     case DeviceErrorDialog::RETRY_FILAMENT_EXTRUDED: {
-        if (m_obj) m_obj->command_ams_control("resume");
+        if (obj) { obj->command_ams_control("resume"); }
         break;
     }
     case DeviceErrorDialog::CONTINUE: {
-        if (m_obj) m_obj->command_ams_control("resume");
+        if (obj) { obj->command_ams_control("resume"); }
         break;
     }
     case DeviceErrorDialog::LOAD_VIRTUAL_TRAY: {
-        break;
+        //m_ams_control->SwitchAms(std::to_string(VIRTUAL_TRAY_MAIN_ID));
+        //on_ams_load_curr();
+        break;/*AP, unknown what it is*/
     }
     case DeviceErrorDialog::OK_BUTTON: {
-        if (m_obj) m_obj->command_clean_print_error(m_obj->subtask_id_, m_error_code);
-        break;
+        if (obj) { obj->command_clean_print_error(obj->subtask_id_, m_error_code); }
+        break;/*do nothing*/
     }
     case DeviceErrorDialog::FILAMENT_LOAD_RESUME: {
-        if (m_obj) m_obj->command_hms_resume(std::to_string(m_error_code), m_obj->job_id_);
+        if (obj) { obj->command_hms_resume(std::to_string(m_error_code), obj->job_id_); }
         break;
     }
     case DeviceErrorDialog::JUMP_TO_LIVEVIEW: {
@@ -628,97 +757,138 @@ void DeviceErrorDialog::on_button_click(ActionButton btn_id)
         break;
     }
     case DeviceErrorDialog::NO_REMINDER_NEXT_TIME: {
-        if (m_obj) m_obj->command_hms_idle_ignore(std::to_string(m_error_code), 0);
+        if (obj) { obj->command_hms_idle_ignore(std::to_string(m_error_code), 0); } /*the type is 0, supported by AP*/
         break;
     }
     case DeviceErrorDialog::REFRESH_NOZZLE: {
-        if (m_obj) m_obj->command_refresh_nozzle();
+        if (obj) { obj->command_refresh_nozzle(); }
         break;
     }
     case DeviceErrorDialog::IGNORE_NO_REMINDER_NEXT_TIME: {
-        if (m_obj) m_obj->command_hms_ignore(std::to_string(m_error_code), m_obj->job_id_);
+        if (obj) { obj->command_hms_ignore(std::to_string(m_error_code), obj->job_id_); }
         break;
     }
     case DeviceErrorDialog::IGNORE_RESUME: {
-        if (m_obj) m_obj->command_hms_ignore(std::to_string(m_error_code), m_obj->job_id_);
+        if (obj) { obj->command_hms_ignore(std::to_string(m_error_code), obj->job_id_); }
         break;
     }
     case DeviceErrorDialog::PROBLEM_SOLVED_RESUME: {
-        if (m_obj) m_obj->command_hms_resume(std::to_string(m_error_code), m_obj->job_id_);
+        if (obj) { obj->command_hms_resume(std::to_string(m_error_code), obj->job_id_); }
         break;
     }
     case DeviceErrorDialog::TURN_OFF_FIRE_ALARM: {
-        if (m_obj) m_obj->command_stop_buzzer();
+        if (obj) { obj->command_stop_buzzer(); }
         break;
     }
     case DeviceErrorDialog::RETRY_PROBLEM_SOLVED: {
-        if (m_obj) m_obj->command_ams_control("resume");
+        if (obj) { obj->command_ams_control("resume"); }
         break;
     }
     case DeviceErrorDialog::CANCLE: {
         break;
     }
     case DeviceErrorDialog::STOP_DRYING: {
-        if (m_obj) m_obj->command_ams_drying_stop();
+        if (obj) { obj->command_ams_drying_stop(); }
         break;
     }
     case DeviceErrorDialog::PROCEED: {
-        if (m_obj && !m_action_json.is_null()) {
-            try {
-                m_obj->command_ack_proceed(m_action_json);
-            } catch (...) {
+        if (obj && !m_action_json.is_null()){
+            try{
+                obj->command_ack_proceed(m_action_json);
+            } catch(...){
                 BOOST_LOG_TRIVIAL(error) << "DeviceErrorDialog: Action Proceed missing params.";
             }
         }
         break;
     }
-    case DeviceErrorDialog::OK_JUMP_RACK: {
+    case DeviceErrorDialog::OK_JUMP_RACK:
+    {
         Slic3r::GUI::wxGetApp().mainframe->jump_to_monitor();
         Slic3r::GUI::wxGetApp().mainframe->m_monitor->jump_to_Rack();
         break;
     }
-    case DeviceErrorDialog::ABORT: {
-        if (m_obj) m_obj->command_ams_control("abort");
+    case DeviceErrorDialog::ABORT:
+    {
+        if (obj) { obj->command_ams_control("abort"); }
         break;
     }
-    case DeviceErrorDialog::DISABLE_PURIFICATION: {
-        if (m_obj) m_obj->command_purification_disable();
+
+    case DeviceErrorDialog::DISABLE_PURIFICATION:
+    {
+        if (obj) { obj->command_purification_disable(); }
         break;
     }
-    case DeviceErrorDialog::DONT_REMIND_NEXT_TIME: {
-        if (m_obj && !m_action_json.is_null()) {
-            m_obj->command_dont_remind_next_time(m_action_json);
+
+    case DeviceErrorDialog::DONT_REMIND_NEXT_TIME:
+    {
+        if (obj && !m_action_json.is_null()){
+            obj->command_dont_remind_next_time(m_action_json);
         }
         break;
     }
+
+    case DeviceErrorDialog::AMS_RESUME_REMIND:
+    {
+        if (obj) {
+            AmsControlOptions options;
+            options.mc_remind_disable = true;
+            obj->command_ams_control("resume", options);
+        }
+        break;
+    }
+
     case DeviceErrorDialog::DBL_CHECK_CANCEL: {
+        // post EVT_SECONDARY_CHECK_CANCEL
+        // no event
         break;
     }
     case DeviceErrorDialog::DBL_CHECK_DONE: {
-        if (m_obj) m_obj->command_ams_control("done");
+        // post EVT_SECONDARY_CHECK_DONE
+        if (obj) { obj->command_ams_control("done"); }
         break;
     }
     case DeviceErrorDialog::DBL_CHECK_RETRY: {
+        // post EVT_SECONDARY_CHECK_RETRY
         wxCommandEvent event(EVT_SECONDARY_CHECK_RETRY);
         wxPostEvent(GetParent(), event);
         break;
     }
     case DeviceErrorDialog::DBL_CHECK_RESUME: {
+        // post EVT_SECONDARY_CHECK_RESUME
         wxCommandEvent event(EVT_SECONDARY_CHECK_RESUME);
         wxPostEvent(GetParent(), event);
         break;
     }
     case DeviceErrorDialog::DBL_CHECK_OK: {
-        if (m_obj) {
-            m_obj->command_clean_print_error(m_obj->subtask_id_, m_error_code);
-            m_obj->command_clean_print_error_uiop(m_error_code);
-        }
+        // post EVT_SECONDARY_CHECK_CONFIRM
+        if (obj) { obj->command_clean_print_error(obj->subtask_id_, m_error_code); }
         break;
     }
+
     default: break;
     }
 
-    Hide();
+    CallAfter([this]() { Close(); });
+}
+
+//cj5
+void DeviceErrorDialog::show_error(const wxString& error_code)
+{
+    if (m_error_code_str == error_code) { 
+        return;
+    }
+    m_error_code_str = error_code;
+    std::vector<int> used_button;
+    used_button.push_back(OK_BUTTON);
+    update_contents("", m_error_msg, m_error_code_str, "", used_button);
+	wxGetApp().UpdateDlgDarkUI(this);
+	Show();
+	Raise();
+#ifdef __WXOSX__
+	SetWindowStyleFlag(GetWindowStyleFlag() | wxSTAY_ON_TOP);
+#endif
+
+	this->RequestUserAttention(wxUSER_ATTENTION_ERROR);
 }
 
 }

@@ -1,6 +1,7 @@
-#include "GUI.hpp"
+ï»¿#include "GUI.hpp"
 #include "GUI_Utils.hpp"
 #include "GUI_App.hpp"
+#include "I18N.hpp"
 
 #include <algorithm>
 #include <boost/lexical_cast.hpp>
@@ -20,6 +21,7 @@
 #include <wx/fontutil.h>
 
 #include "libslic3r/Config.hpp"
+#include "libslic3r/Log.hpp"
 
 namespace Slic3r {
 namespace GUI {
@@ -157,6 +159,26 @@ template<class F> typename F::FN winapi_get_function(const wchar_t *dll, const c
 
     if (dll_handle == nullptr) { return nullptr; }
     return (typename F::FN)GetProcAddress(dll_handle, fn_name);
+}
+#endif
+
+#ifdef _WIN32
+void get_window_frame_for_dpi(WXHWND hwnd, unsigned long style, RECT &frame)
+{
+    // Both exist since Windows 10 1607; older systems only have the system DPI anyway.
+    struct GetDpiForWindow_t { typedef UINT (WINAPI *FN)(HWND hwnd); };
+    struct AdjustWindowRectExForDpi_t { typedef BOOL (WINAPI *FN)(LPRECT rect, DWORD style, BOOL menu, DWORD ex_style, UINT dpi); };
+    static auto GetDpiForWindow_fn          = winapi_get_function<GetDpiForWindow_t>(L"User32.dll", "GetDpiForWindow");
+    static auto AdjustWindowRectExForDpi_fn = winapi_get_function<AdjustWindowRectExForDpi_t>(L"User32.dll", "AdjustWindowRectExForDpi");
+
+    SetRectEmpty(&frame);
+    if (GetDpiForWindow_fn != nullptr && AdjustWindowRectExForDpi_fn != nullptr) {
+        const UINT dpi = GetDpiForWindow_fn((HWND) hwnd);
+        if (dpi != 0 && AdjustWindowRectExForDpi_fn(&frame, style, FALSE, 0, dpi))
+            return;
+        SetRectEmpty(&frame);
+    }
+    AdjustWindowRectEx(&frame, style, FALSE, 0);
 }
 #endif
 
@@ -353,6 +375,7 @@ boost::optional<WindowMetrics> WindowMetrics::deserialize(const std::string &str
             metrics[i] = boost::lexical_cast<int>(metrics_str[i]);
         }
     } catch(const boost::bad_lexical_cast &) {
+        BOOST_LOG_TRIVIAL(warning) << current_exception_message();
         return boost::none;
     }
 
@@ -413,7 +436,7 @@ TaskTimer::~TaskTimer()
         std::chrono::system_clock::now().time_since_epoch());
     auto process_duration = std::chrono::milliseconds(stop_timer - start_timer).count();
     std::string out = (boost::format("\n!!! %1% duration = %2% ms \n\n") % task_name % process_duration).str();
-    printf("%s", out.c_str());
+    BOOST_LOG_TRIVIAL(info) << task_name << " duration = " << process_duration << " ms";
 #ifdef __WXMSW__
     std::wstring stemp = std::wstring(out.begin(), out.end());
     OutputDebugString(stemp.c_str());
@@ -506,7 +529,7 @@ std::string UrlEncodeForFilename(const std::string& input) {
 }
 
 //cj_2
-// ½«µ¥¸ö×Ö·û×ª»»Îª \uXXXX ¸ñÊ½
+// å°†å•ä¸ªå­—ç¬¦è½¬æ¢ä¸º \uXXXX æ ¼å¼
 std::string charToUnicodeEscape(char32_t ch) {
 	std::stringstream ss;
 	ss << "\\u"
@@ -515,7 +538,7 @@ std::string charToUnicodeEscape(char32_t ch) {
 	return ss.str();
 }
 
-// ½«×Ö·û´®ÖÐµÄ·Ç ASCII ×Ö·û×ª»»Îª \u ×ªÒå
+// å°†å­—ç¬¦ä¸²ä¸­çš„éž ASCII å­—ç¬¦è½¬æ¢ä¸º \u è½¬ä¹‰
 std::string stringToUnicodeEscape(const std::string& utf8_str) {
 	std::string result;
 	std::stringstream ss;
@@ -523,24 +546,24 @@ std::string stringToUnicodeEscape(const std::string& utf8_str) {
 	for (size_t i = 0; i < utf8_str.size(); ) {
 		unsigned char c = utf8_str[i];
 
-		// ÅÐ¶Ï UTF-8 ×Ö·û³¤¶È
+		// åˆ¤æ–­ UTF-8 å­—ç¬¦é•¿åº¦
 		if (c < 0x80) { // ASCII
 			result += c;
 			i++;
 		}
-		else if ((c & 0xE0) == 0xC0) { // 2 ×Ö½Ú UTF-8
+		else if ((c & 0xE0) == 0xC0) { // 2 å­—èŠ‚ UTF-8
 			char32_t codepoint = ((c & 0x1F) << 6) | (utf8_str[i + 1] & 0x3F);
 			result += charToUnicodeEscape(codepoint);
 			i += 2;
 		}
-		else if ((c & 0xF0) == 0xE0) { // 3 ×Ö½Ú UTF-8£¨³£ÓÃºº×Ö£©
+		else if ((c & 0xF0) == 0xE0) { // 3 å­—èŠ‚ UTF-8ï¼ˆå¸¸ç”¨æ±‰å­—ï¼‰
 			char32_t codepoint = ((c & 0x0F) << 12) |
 				((utf8_str[i + 1] & 0x3F) << 6) |
 				(utf8_str[i + 2] & 0x3F);
 			result += charToUnicodeEscape(codepoint);
 			i += 3;
 		}
-		else if ((c & 0xF8) == 0xF0) { // 4 ×Ö½Ú UTF-8
+		else if ((c & 0xF8) == 0xF0) { // 4 å­—èŠ‚ UTF-8
 			char32_t codepoint = ((c & 0x07) << 18) |
 				((utf8_str[i + 1] & 0x3F) << 12) |
 				((utf8_str[i + 2] & 0x3F) << 6) |
@@ -549,7 +572,7 @@ std::string stringToUnicodeEscape(const std::string& utf8_str) {
 			i += 4;
 		}
 		else {
-			// ÎÞÐ§ UTF-8
+			// æ— æ•ˆ UTF-8
 			i++;
 		}
 	}
@@ -558,6 +581,7 @@ std::string stringToUnicodeEscape(const std::string& utf8_str) {
 }
 
 std::deque<wxDialog*> dialogStack;
+bool dialogStackForceEnd = false;
 
 WikiPanel::WikiPanel(wxWindow *parent, const wxString &wiki_text, const wxString &tooltip, const std::string &wiki_url)
     : wxPanel(parent, wxID_ANY), m_wiki_url(wiki_url), m_wiki_text(wiki_text), m_tooltip(tooltip)
@@ -677,6 +701,16 @@ void WikiPanel::msw_rescale()
     if (m_wiki_icon_hover) {
         m_wiki_icon_hover->msw_rescale();
     }
+}
+
+wxString get_printer_short_display_name(const wxString &full_name)
+{
+    wxString name = full_name;
+    name.Replace("QIDI", "", false);
+    name.Trim(true).Trim(false);
+    if (name == "H3C")
+        return wxString::Format(_L("QIDI %s"), name);
+    return name;
 }
 
 }

@@ -1,21 +1,28 @@
-#include "SendMultiMachinePage.hpp"
+﻿#include "SendMultiMachinePage.hpp"
 #include "TaskManager.hpp"
 #include "I18N.hpp"
 
 #include "GUI_App.hpp"
 #include "MainFrame.hpp"
 #include "Widgets/RadioBox.hpp"
+#include "libslic3r/Log.hpp"
+#include "DeviceCore/DevManager.h"
+#include "DeviceCore/DevStorage.h"
 
 //cj_2
 #if QDT_RELEASE_TO_PUBLIC
 #include "../QIDI/QIDINetwork.hpp"
-#endif
-
+#include "../QIDI/P2PManager.hpp"
 #include "../QIDI/QIDIDeviceApi.hpp"
+#endif
+//dk14
+#include "../QIDI/P2PManager.hpp"
+#include "QDSDeviceManager.hpp"
+#include "libslic3r/Utils.hpp"
 #include <wx/listimpl.cpp>
-
-#include "DeviceCore/DevManager.h"
-#include "DeviceCore/DevStorage.h"
+#include <boost/algorithm/string.hpp>
+#include <algorithm>
+#include <atomic>
 
 // y21
 namespace Slic3r {
@@ -24,6 +31,7 @@ namespace GUI {
 #define MATERIAL_ITEM_SIZE wxSize(FromDIP(64), FromDIP(34))
 #define MATERIAL_ITEM_REAL_SIZE wxSize(FromDIP(62), FromDIP(32))
 #define MAPPING_ITEM_REAL_SIZE wxSize(FromDIP(48), FromDIP(45))
+static constexpr int INPUT_WIDTH = 50; // raw (pre-DPI) text-input width; wrap in FromDIP()
 WX_DEFINE_LIST(AmsRadioSelectorList);
 
 class ScrolledWindow : public wxScrolledWindow {
@@ -38,6 +46,28 @@ public:
 };
 
 SendDeviceItem::SendDeviceItem(wxWindow* parent,  MachineObject* obj)
+    : DeviceItem(parent, obj)
+{
+    SetBackgroundColour(*wxWHITE);
+    m_bitmap_check_disable = ScalableBitmap(this, "check_off_disabled", 18);
+    m_bitmap_check_off = ScalableBitmap(this, "check_off_focused", 18);
+    m_bitmap_check_on = ScalableBitmap(this, "check_on", 18);
+
+
+    SetMinSize(wxSize(FromDIP(DEVICE_ITEM_MAX_WIDTH), FromDIP(SEND_ITEM_MAX_HEIGHT)));
+    SetMaxSize(wxSize(FromDIP(DEVICE_ITEM_MAX_WIDTH), FromDIP(SEND_ITEM_MAX_HEIGHT)));
+
+    Bind(wxEVT_PAINT, &SendDeviceItem::paintEvent, this);
+    Bind(wxEVT_ENTER_WINDOW, &SendDeviceItem::OnEnterWindow, this);
+    Bind(wxEVT_LEAVE_WINDOW, &SendDeviceItem::OnLeaveWindow, this);
+    Bind(wxEVT_LEFT_DOWN, &SendDeviceItem::OnLeftDown, this);
+    Bind(wxEVT_MOTION, &SendDeviceItem::OnMove, this);
+    Bind(EVT_MULTI_DEVICE_SELECTED, &SendDeviceItem::OnSelectedDevice, this);
+    wxGetApp().UpdateDarkUIWin(this);
+}
+
+//dk14
+SendDeviceItem::SendDeviceItem(wxWindow* parent, std::shared_ptr<QDSDevice> obj)
     : DeviceItem(parent, obj)
 {
     SetBackgroundColour(*wxWHITE);
@@ -212,7 +242,8 @@ void SendDeviceItem::doRender(wxDC& dc)
     left += FromDIP(SEND_LEFT_PRINTABLE);
      
     //dev names
-    DrawTextWithEllipsis(dc, wxString::FromUTF8(get_obj()->get_dev_name()),  FromDIP(SEND_LEFT_DEV_NAME), left);
+    //dk14
+    DrawTextWithEllipsis(dc, wxString::FromUTF8(state_dev_name),  FromDIP(SEND_LEFT_DEV_NAME), left);
     left += FromDIP(SEND_LEFT_DEV_NAME);
 
     //device state
@@ -234,7 +265,8 @@ void SendDeviceItem::doRender(wxDC& dc)
 
 
     //AMS
-    if (!obj_->HasAms()) {
+    //dk14 BOX status only distinguishes whether the device has a BOX.
+    if (state_enable_ams == 0) {
         DrawTextWithEllipsis(dc, _L("No BOX"), FromDIP(SEND_LEFT_DEV_NAME), left);
     }
     else {
@@ -250,7 +282,9 @@ void SendDeviceItem::doRender(wxDC& dc)
 void SendDeviceItem::post_event(wxCommandEvent&& event)
 {
     event.SetEventObject(this);
-    event.SetString(obj_->get_dev_id());
+    //dk14
+    event.SetString(qdsobj_ ? qdsobj_->m_id : obj_->get_dev_id());
+
     event.SetInt(state_selected);
     wxPostEvent(this, event);
 }
@@ -267,7 +301,7 @@ SendMultiMachinePage::SendMultiMachinePage(Plater* plater)
     ,m_plater(plater)
 {
     //y24
-    m_isNetMode = wxGetApp().app_config->get("machine_list_net") == "1";
+    m_isNetMode = wxGetApp().app_config->get_bool("last_sel_machine_is_net");
 
 #ifdef __WINDOWS__
     SetDoubleBuffered(true);
@@ -320,14 +354,10 @@ SendMultiMachinePage::SendMultiMachinePage(Plater* plater)
 
     //y61
     Bind(wxEVT_CLOSE_WINDOW, &SendMultiMachinePage::OnClose, this);
-    StartThread();
 }
 
 SendMultiMachinePage::~SendMultiMachinePage()
 {
-    //y73
-    StopThread();
-
 	// TODO
     m_radio_group.DeleteContents(true);
 
@@ -387,72 +417,66 @@ void SendMultiMachinePage::on_sys_color_changed()
 
 void SendMultiMachinePage::refresh_user_device()
 {
-    StopThread(); 
-
+    //dk14 Reset all selections together
+    if (m_mapping_popup->IsShown())
+        m_mapping_popup->Dismiss();
+    m_select_checkbox->SetValue(false);
+    m_machine_info.clear();
     m_device_items.clear();
     sizer_machine_list->Clear(true);
     SelectedItems.clear();
     unSelectedItems.clear();
 
-    // y27
-    if (!m_isNetMode)
-    {
-        PresetBundle& preset_bundle = *wxGetApp().preset_bundle;
-        const std::deque<PhysicalPrinter>& ph_printers = preset_bundle.physical_printers();
-        for (size_t i = 0; i < ph_printers.size(); i++)
-        {
-            const PhysicalPrinter& py_printer = ph_printers[i];
-            const std::string name = py_printer.name;
-            const std::string url = py_printer.config.opt_string("print_host");
-            const std::string ip = py_printer.config.opt_string("print_host");
-            const std::string apikey = py_printer.config.opt_string("printhost_apikey");
-            std::string display_name = name + " (" + ip + ")";
-            MachineObject* obj = new MachineObject(display_name, url, ip, apikey);
-            obj->printer_type = py_printer.config.opt_string("preset_name");
-            obj->print_status = "IDLE";
-            SendDeviceItem* di = new SendDeviceItem(scroll_macine_list, obj);
-            m_device_items[display_name] = di;
-            sizer_machine_list->Add(di, 0, wxALL | wxEXPAND, 0);
-            unSelectedItems.push_back(di);
-        }
-    }
-    else
-    {
-#if QDT_RELEASE_TO_PUBLIC
-        auto net_machines = wxGetApp().get_devices();
-        for (auto net_machine : net_machines)
-        {
-            std::string name = net_machine.device_name;
-            std::string url = net_machine.url;
-            std::string ip = net_machine.local_ip;
-            //y24
-            std::string display_name = name + " (" + ip + ")";
-            MachineObject* obj = new MachineObject(display_name, url, ip);
-            if (net_machine.machine_type.empty())
-            {
-                std::size_t found = net_machine.device_name.find('@');
-                if (found != std::string::npos)
-                {
-                    std::string test = net_machine.device_name.substr(found + 1);
-                    obj->printer_type = test;
-                }
-            }
-            else
-                obj->printer_type = net_machine.machine_type;
-            obj->print_status = "IDLE";
-            SendDeviceItem* di = new SendDeviceItem(scroll_macine_list, obj);
-            m_device_items[display_name] = di;
-            sizer_machine_list->Add(di, 0, wxALL | wxEXPAND, 0);
-            unSelectedItems.push_back(di);
-        }
+    //dk14
+    auto* manager = wxGetApp().qdsdevmanager;
+    if (!manager)
+        return;
+    const auto devices = manager->getDevices();
+    
+    //dk14 Reuse manager devices and filter by the current Local/Maker tab.
+    for (const auto& [device_id, device] : devices) {
+        if (!device || device->is_net_device != m_isNetMode)
+            continue;
+#if !QDT_RELEASE_TO_PUBLIC
+        if (device->is_net_device)
+            continue;
 #endif
+        SendDeviceItem* di = new SendDeviceItem(scroll_macine_list, device);
+        const std::string display_name = device->m_name + " (" + device->m_ip + ")";
+        m_device_items[display_name] = di;
+        sizer_machine_list->Add(di, 0, wxALL | wxEXPAND, 0);
+        unSelectedItems.push_back(di);
     }
 
+    //dk14 If no sort rule is active, default to device name ascending.
+    if (m_sort.rule == SortItem::SR_None) {
+        m_sort.set_role(SortItem::SR_DEV_NAME, false);
+        device_name_big = false;
+    }
+    //dk14
+    sort_devices();
     scroll_macine_list->Scroll(0, 0);
     scroll_macine_list->Layout();
     sizer_machine_list->Layout();
 
-    StartThread();
+}
+
+//dk14 Stable name order breaks ties
+void SendMultiMachinePage::sort_devices()
+{
+    std::vector<DeviceItem*> items;
+    for (const auto& entry : m_device_items) {
+        auto* item = entry.second;
+        item->sync_state();
+        items.push_back(item);
+    }
+    std::stable_sort(items.begin(), items.end(), m_sort.get_call_back());
+    sizer_machine_list->Clear(false);
+    for (auto* item : items)
+        sizer_machine_list->Add(item, 0, wxALL | wxEXPAND, 0);
+    scroll_macine_list->Layout();
+    scroll_macine_list->FitInside();
+    scroll_macine_list->Refresh();
 }
 
 QDT::PrintParams SendMultiMachinePage::request_params(MachineObject* obj)
@@ -713,31 +737,180 @@ bool SendMultiMachinePage::get_ams_mapping_result(std::string &mapping_array_str
     return true;
 }
 
+//dk14
+bool SendMultiMachinePage::multi_send_is_p2p(const std::shared_ptr<QDSDevice>& device)
+{
+#if QDT_RELEASE_TO_PUBLIC
+    return device->is_net_device && !device->ssdp_on_lan.load();
+#else
+    (void)device;
+    return false;
+#endif
+}
+
+//dk14 
+bool SendMultiMachinePage::multi_send_connect_p2p(const std::shared_ptr<QDSDevice>& device)
+{
+#if QDT_RELEASE_TO_PUBLIC
+    const auto params = P2PManager::makeConnectParams(device->p2p_license, device->p2p_server, device->p2p_relay_list);
+    if (params.device_id.empty() || params.user_token.empty())
+        return false;
+
+    device->active_p2p = P2PManager::instance().ensureConnection(params,
+        [device](bool connected) { device->active_p2p = connected; });
+    if (!device->active_p2p.load())
+        return false;
+
+    multi_p2p_serial = device->m_serial_number;
+    return true;
+#else
+    (void)device;
+    return false;
+#endif
+}
+
+//dk14 
+void SendMultiMachinePage::multi_send_finish_batch()
+{
+    try {
+        if (wxTheApp == nullptr || wxGetApp().is_closing())
+            return;
+#if QDT_RELEASE_TO_PUBLIC
+        auto* manager = wxGetApp().qdsdevmanager;
+        auto selected = manager ? manager->getSelectedDevice() : nullptr;
+        const bool selected_is_p2p = selected && multi_send_is_p2p(selected);
+        const bool sure_selected = selected_is_p2p && selected->m_serial_number == multi_p2p_serial;
+
+        if (!sure_selected && !multi_p2p_serial.empty()) {
+            if (manager) {
+                if (auto previous = manager->getDevice(multi_p2p_serial))
+                    previous->active_p2p = false;
+            }
+            P2PManager::instance().disconnect();
+            multi_p2p_serial.clear();
+            if (selected_is_p2p)
+                multi_send_connect_p2p(selected);
+        }
+#endif
+
+        if (multi_send_failed) {
+            multi_send_failed = false;
+            wxGetApp().CallAfter([]() {
+                if (wxGetApp().is_closing())
+                    return;
+                MessageDialog dlg(nullptr, _L("Failed to send, please try again"), wxEmptyString, wxICON_WARNING | wxOK);
+                dlg.ShowModal();
+            });
+        }
+    } catch (...) {
+    }
+}
+
+//dk14 Local devices and LAN maker devices reuse the existing HTTP upload.
+bool SendMultiMachinePage::multi_send_by_http(PrintHost& host, const PrintHostUpload& upload_data,
+                        const PrintHost::ProgressFn& progress_fn)
+{
+    return host.upload(upload_data, progress_fn, [](wxString) {});
+}
+
+//dk14 Remote maker devices use P2P.
+bool SendMultiMachinePage::multi_send_by_p2p(const std::shared_ptr<QDSDevice>& device, const PrintHostUpload& upload_data,
+                       const PrintHost::ProgressFn& progress_fn)
+{
+#if QDT_RELEASE_TO_PUBLIC
+    if (multi_p2p_serial != device->m_serial_number) {
+        if (!multi_p2p_serial.empty()) {
+            if (auto* manager = wxGetApp().qdsdevmanager) {
+                if (auto previous = manager->getDevice(multi_p2p_serial))
+                    previous->active_p2p = false;
+            }
+            P2PManager::instance().disconnect();
+            multi_p2p_serial.clear();
+        }
+        if (!multi_send_connect_p2p(device))
+            return false;
+    }
+
+    std::atomic<bool> cancel{false};
+    P2PManager::FileTransferOptions options;
+    options.cancel = &cancel;
+    options.progress = [&](int64_t sent, int64_t total) {
+        bool should_cancel = false;
+        progress_fn(Http::Progress(0, 0, total > 0 ? static_cast<size_t>(total) : 0,
+                                   static_cast<size_t>(sent)), should_cancel);
+        cancel = should_cancel;
+    };
+    return P2PManager::instance().uploadFile(upload_data.source_path.string(),
+        upload_data.upload_path.filename().string(), options).ok;
+#else
+    (void)device;
+    (void)upload_data;
+    (void)progress_fn;
+    return false;
+#endif
+}
+//dk14
+bool SendMultiMachinePage::multi_send_one_device(const std::shared_ptr<QDSDevice>& device, PrintHost& host, PrintHostUpload upload_data,
+                           const PrintHost::ProgressFn& progress_fn, const PrintHost::ErrorFn& error_fn)
+{
+    bool ok = false;
+
+    try {
+        if (!device->is_net_device) {
+            ok = multi_send_by_http(host, upload_data, progress_fn);
+        } else if (device->ssdp_on_lan.load()) {
+            const std::string ip = device->ssdp_lan_ip.empty() ? device->m_ip : device->ssdp_lan_ip;
+            std::unique_ptr<PrintHost> local_host(PrintHost::get_print_host_url("http://" + ip, ip));
+            ok = multi_send_by_http(*local_host, upload_data, progress_fn);
+        } else {
+            ok = multi_send_by_p2p(device, upload_data, progress_fn);
+        }
+    } catch (...) {
+        ok = false;
+    }
+
+    if (!ok) {
+        multi_send_failed = true;
+        error_fn(_L("Failed to send, please try again"));
+    }
+    return ok;
+}
+
+//dk14 
+PrintHostJob SendMultiMachinePage::create_send_job(const std::shared_ptr<QDSDevice>& device)
+{
+    PrintHostJob job(device->m_frp_url.empty() ? "http://" + device->m_ip : device->m_frp_url, device->m_ip);
+
+    ++multi_send_pending;
+
+    job.upload_override = [this, device](PrintHost& host, PrintHostUpload upload_data,
+                                   PrintHost::ProgressFn progress_fn, PrintHost::ErrorFn error_fn) -> bool {
+        const bool ok = multi_send_one_device(device, host, std::move(upload_data), progress_fn, error_fn);
+        if (--multi_send_pending <= 0) {
+            multi_send_pending = 0;
+            multi_send_finish_batch();
+        }
+        return ok;
+    };
+    return job;
+}
+
 void SendMultiMachinePage::on_send(wxCommandEvent& event)
 {
-    int select_num = 0;
     m_machine_info.clear();
 
-    // y27
     for (auto it = m_device_items.begin(); it != m_device_items.end(); ++it) {
-        auto obj = it->second->get_obj();
-        //y24
+        auto qds = it->second->get_qds_obj();
+        if (!qds)
+            continue;
+
         if (it->second->get_state_selected() == 1 && it->second->state_printable <= 2)
         {
-            std::string name = obj->get_dev_name();
-            std::string url = obj->dev_url;
-            std::string ip = obj->get_dev_ip();
-            std::string apikey = obj->dev_apikey;
-            std::vector<std::string> host_vector;
-            host_vector.push_back(url);
-            host_vector.push_back(ip);
-            host_vector.push_back(apikey);
-            m_machine_info.insert(std::make_pair(name, host_vector));
-            select_num++;
+            m_machine_info.emplace(it->first, qds);
         }
     }
 
-    if (select_num == 0)
+    if (m_machine_info.empty()) //dk14
     {
         MessageDialog msg_wingow(nullptr, _L("There is no device available to send printing."), "", wxICON_WARNING | wxOK);
         msg_wingow.ShowModal();
@@ -775,56 +948,31 @@ void SendMultiMachinePage::send_to_3mf(){
     }
 
     int result = m_plater->export_3mf(output_path, SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel, m_print_plate_idx);
-    
+    if (result < 0) {
+        return;
+    }
 
     int m_sending_interval = m_plater->getInterval();
     int UploadCount = m_plater->getUploadCount();
-    int max_send_number = std::stoi(wxGetApp().app_config->get("max_send")); 
-    if (max_send_number != std::stoi(wxGetApp().app_config->get("max_send"))) {
-        float i = (std::stoi(wxGetApp().app_config->get("max_send")) * 1.0) / max_send_number;
-        UploadCount *= i;
-        max_send_number = std::stoi(wxGetApp().app_config->get("max_send"));
-    }
+    int max_send_number = std::stoi(wxGetApp().app_config->get("max_send"));
+    if (max_send_number <= 0)
+        max_send_number = 1;
     std::chrono::system_clock::time_point curr_time = std::chrono::system_clock::now();
-    for (auto it = m_machine_info.begin(); it != m_machine_info.end(); it++)
+    //dk14 3MF batch send also reuses unified batch and transport check.
+    for (const auto& machine : m_machine_info)
     {
-        std::string send_ip = it->second[0];
-        std::string show_ip = it->second[1];
-        std::string apikey = it->second[2];
-        if (apikey.empty())
-        {
-            PrintHostJob upload_job(send_ip, show_ip);
-            upload_job.upload_data.upload_path = into_u8(m_current_project_name) + ".gcode.3mf";
-            upload_job.upload_data.post_action = PrintHostPostUploadAction::None;
-            upload_job.create_time = std::chrono::system_clock::now();
-            if (UploadCount != 0 && UploadCount % std::stoi(wxGetApp().app_config->get("max_send")) == 0) {
-                m_sending_interval += std::stoi(wxGetApp().app_config->get("sending_interval")) * 60;
-            }
-            upload_job.sendinginterval = m_sending_interval;
-            upload_job.upload_data.source_path = output_path.string();
-            UploadCount++;
-
-            GUI::wxGetApp().printhost_job_queue().enqueue(std::move(upload_job));
+        PrintHostJob upload_job = create_send_job(machine.second);
+        upload_job.upload_data.upload_path = into_u8(m_current_project_name) + ".gcode.3mf";
+        upload_job.upload_data.post_action = PrintHostPostUploadAction::None;
+        upload_job.create_time = std::chrono::system_clock::now();
+        if (UploadCount != 0 && UploadCount % max_send_number == 0) {
+            m_sending_interval += std::stoi(wxGetApp().app_config->get("sending_interval")) * 60;
         }
-        else
-        {
-            DynamicPrintConfig cfg_t;
-            cfg_t.set_key_value("print_host", new ConfigOptionString(send_ip));
-            cfg_t.set_key_value("host_type", new ConfigOptionString("ptfff"));
-            cfg_t.set_key_value("printhost_apikey", new ConfigOptionString(apikey));
-            PrintHostJob upload_job(&cfg_t);
-            upload_job.upload_data.upload_path = into_u8(m_current_project_name) + ".gcode.3mf";
-            upload_job.upload_data.post_action = PrintHostPostUploadAction::None;
-            upload_job.create_time = std::chrono::system_clock::now();
-            if (UploadCount != 0 && UploadCount % std::stoi(wxGetApp().app_config->get("max_send")) == 0) {
-                m_sending_interval += std::stoi(wxGetApp().app_config->get("sending_interval")) * 60;
-            }
-            upload_job.sendinginterval = m_sending_interval;
-            upload_job.upload_data.source_path = output_path.string();
-            UploadCount++;
+        upload_job.sendinginterval = m_sending_interval;
+        upload_job.upload_data.source_path = output_path.string();
+        UploadCount++;
 
-            GUI::wxGetApp().printhost_job_queue().enqueue(std::move(upload_job));
-        }
+        GUI::wxGetApp().printhost_job_queue().enqueue(std::move(upload_job));
     }
     m_plater->setInterval(m_sending_interval);
     m_plater->setUploadCount(UploadCount);
@@ -843,6 +991,9 @@ bool SendMultiMachinePage::Show(bool show)
     }
     else {
        m_refresh_timer->Stop();
+       //dk14
+       if (m_mapping_popup->IsShown())
+           m_mapping_popup->Dismiss();
        Slic3r::DeviceManager* dev = Slic3r::GUI::wxGetApp().getDeviceManager();
        if (dev) {
           dev->subscribe_device_list(std::vector<std::string>());
@@ -856,13 +1007,13 @@ wxBoxSizer* SendMultiMachinePage::create_item_title(wxString title, wxWindow* pa
     wxBoxSizer* m_sizer_title = new wxBoxSizer(wxHORIZONTAL);
 
     auto m_title = new wxStaticText(parent, wxID_ANY, title, wxDefaultPosition, wxDefaultSize, 0);
-    m_title->SetForegroundColour(DESIGN_GRAY800_COLOR);
+    m_title->SetForegroundColour(ThemeColor::TextSecondary);
     m_title->SetFont(::Label::Head_13);
     m_title->Wrap(-1);
     m_title->SetToolTip(tooltip);
 
     auto m_line = new wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, 1), wxTAB_TRAVERSAL);
-    m_line->SetBackgroundColour(DESIGN_GRAY400_COLOR);
+    m_line->SetBackgroundColour(ThemeColor::Grey450);
 
     m_sizer_title->Add(m_title, 0, wxALIGN_CENTER | wxALL, 3);
     m_sizer_title->Add(0, 0, 0, wxLEFT, 9);
@@ -885,7 +1036,7 @@ wxBoxSizer* SendMultiMachinePage::create_item_checkbox(wxString title, wxWindow*
     m_sizer_checkbox->Add(0, 0, 0, wxEXPAND | wxLEFT, 8);
 
     auto checkbox_title = new wxStaticText(parent, wxID_ANY, title, wxDefaultPosition, wxDefaultSize, 0);
-    checkbox_title->SetForegroundColour(DESIGN_GRAY900_COLOR);
+    checkbox_title->SetForegroundColour(ThemeColor::TextPrimary);
     checkbox_title->SetFont(::Label::Body_13);
 
     auto size = checkbox_title->GetTextExtent(title);
@@ -909,12 +1060,12 @@ wxBoxSizer* SendMultiMachinePage::create_item_input(wxString str_before, wxStrin
 {
     wxBoxSizer* sizer_input = new wxBoxSizer(wxHORIZONTAL);
     auto input_title = new wxStaticText(parent, wxID_ANY, str_before);
-    input_title->SetForegroundColour(DESIGN_GRAY900_COLOR);
+    input_title->SetForegroundColour(ThemeColor::TextPrimary);
     input_title->SetFont(::Label::Body_13);
     input_title->SetToolTip(tooltip);
     input_title->Wrap(-1);
 
-    auto input = new ::TextInput(parent, wxEmptyString, wxEmptyString, wxEmptyString, wxDefaultPosition, DESIGN_INPUT_SIZE, wxTE_PROCESS_ENTER);
+    auto input = new ::TextInput(parent, wxEmptyString, wxEmptyString, wxEmptyString, wxDefaultPosition, wxSize(FromDIP(INPUT_WIDTH), -1), wxTE_PROCESS_ENTER);
     StateColor input_bg(std::pair<wxColour, int>(wxColour("#F0F0F1"), StateColor::Disabled), std::pair<wxColour, int>(*wxWHITE, StateColor::Enabled));
     input->SetBackgroundColor(input_bg);
     input->GetTextCtrl()->SetValue(app_config->get(param));
@@ -922,7 +1073,7 @@ wxBoxSizer* SendMultiMachinePage::create_item_input(wxString str_before, wxStrin
     input->GetTextCtrl()->SetValidator(validator);
 
     auto second_title = new wxStaticText(parent, wxID_ANY, str_after, wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
-    second_title->SetForegroundColour(DESIGN_GRAY900_COLOR);
+    second_title->SetForegroundColour(ThemeColor::TextPrimary);
     second_title->SetFont(::Label::Body_13);
     second_title->SetToolTip(tooltip);
     second_title->Wrap(-1);
@@ -1069,7 +1220,7 @@ bool SendMultiMachinePage::get_value_radio(std::string param)
 void SendMultiMachinePage::on_set_finish_mapping(wxCommandEvent& evt)
 {
     auto selection_data = evt.GetString();
-    auto selection_data_arr = wxSplit(selection_data.ToStdString(), '|');
+    auto selection_data_arr = wxSplit(selection_data, '|');
 
     BOOST_LOG_TRIVIAL(info) << "The box mapping selection result: data is " << selection_data;
 
@@ -1239,6 +1390,8 @@ wxPanel* SendMultiMachinePage::create_page()
     m_title_panel->Layout();
     sizer->Add(m_title_panel, 0, wxALIGN_CENTER_HORIZONTAL, 0);
 
+    //dk14 Restore the original filament controls but temporarily disable this entire UI section.
+    /*
     // add filament
     wxBoxSizer* title_filament = create_item_title(_L("Filament"), main_page, "");
     wxBoxSizer* radio_sizer = new wxBoxSizer(wxHORIZONTAL);
@@ -1256,6 +1409,7 @@ wxPanel* SendMultiMachinePage::create_page()
 
     sizer->Add(m_ams_list_sizer, 0, wxLEFT, FromDIP(25));
     sizer->AddSpacer(FromDIP(10));
+    */
 
     // select printer
     wxBoxSizer* title_select_printer = create_item_title(_L("Select Printers"), main_page, "");
@@ -1279,6 +1433,9 @@ wxPanel* SendMultiMachinePage::create_page()
     m_select_checkbox->Bind(wxEVT_TOGGLEBUTTON, [this](wxCommandEvent& e) {
         if (m_select_checkbox->GetValue()) {
             for (auto it = m_device_items.begin(); it != m_device_items.end(); it++) {
+                //dk14 Respect the original six-device cap even when some rows are already checked.
+                if (SelectedItems.size() >= 6)
+                    break;
                 //y29
                 if (it->second->state_selected == 1)
                     continue;
@@ -1289,9 +1446,6 @@ wxPanel* SendMultiMachinePage::create_page()
                     event.SetEventObject(it->second);
                     this->GetEventHandler()->ProcessEvent(event);
                 }
-                    
-                if (SelectedItems.size() == 6)
-                    break;
             }
         }
         else {
@@ -1307,6 +1461,9 @@ wxPanel* SendMultiMachinePage::create_page()
                 }
             }
         }
+        //dk14
+        if (SelectedItems.empty())
+            m_select_checkbox->SetValue(false);
         Refresh(false);
         e.Skip();
     });
@@ -1726,7 +1883,8 @@ void SendMultiMachinePage::set_default()
 
     m_task_name->SetLabel(m_current_project_name);
 
-    sync_ams_list();
+    //dk14 Filament controls are hidden; do not populate their uncreated sizer.
+    // sync_ams_list();
     set_default_normal(m_plater->get_partplate_list().get_curr_plate()->thumbnail_data);
     //y24
     m_select_checkbox->SetValue(false);
@@ -1851,8 +2009,9 @@ void SendMultiMachinePage::OnSelectedDevice(wxCommandEvent& evt)
     {
         SelectedItems.erase(std::remove(SelectedItems.begin(), SelectedItems.end(), dItem), SelectedItems.end());
         unSelectedItems.push_back(dItem);
+        //dk14 A manually unchecked row also clears the select-all indicator.
+        m_select_checkbox->SetValue(false);
     }
-
 }
 
 void SendMultiMachinePage::on_rename_click(wxCommandEvent& event)
@@ -1871,47 +2030,14 @@ void SendMultiMachinePage::init_timer()
 
 void SendMultiMachinePage::on_timer(wxTimerEvent& event)
 {
-    for (auto it = m_device_items.begin(); it != m_device_items.end(); it++) {
-        it->second->sync_state();
-        it->second->Refresh();
-    }
-}
-
-//y61
-void SendMultiMachinePage::StartThread() {
-    if (m_statusThread.joinable()) {
-        return;
-    }
-    m_stopThread = false;
-    m_statusThread = std::thread(&SendMultiMachinePage::ThreadWorker, this);
-}
-
-void SendMultiMachinePage::StopThread() {
-    m_stopThread = true;
-    OctoPrint::SetStop(true);
-    if (m_statusThread.joinable()) {
-        m_statusThread.join();
-    }
-    OctoPrint::SetStop(false);
-}
-
-void SendMultiMachinePage::ThreadWorker() {
-    QIDIDeviceApi qidi;
-    wxString msg = "";
-    while (!m_stopThread) {
-        for(auto device : m_device_items) {
-            if (m_stopThread)
-                break;
-            MachineObject* temp_obj = device.second->get_obj();
-            //y70
-            temp_obj->ams_exist_bits = qidi.get_box_state(msg, temp_obj->dev_url, temp_obj->dev_apikey) ? 1 : 0;
-        }
-    }
+    // Refresh rows from the shared device state and apply the active sort.
+    sort_devices();
 }
 
 void SendMultiMachinePage::OnClose(wxCloseEvent& event)
 {
-    StopThread();
+    // Stop refreshing the device list when the dialog closes.
+    m_refresh_timer->Stop();
     event.Skip();
 }
 

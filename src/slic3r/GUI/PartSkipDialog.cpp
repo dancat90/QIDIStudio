@@ -1,4 +1,4 @@
-#include "GUI_Utils.hpp"
+ï»¿#include "GUI_Utils.hpp"
 #include "GUI_App.hpp"
 #include <wx/panel.h>
 #include <wx/bitmap.h>
@@ -18,18 +18,18 @@
 #include <wx/utils.h>
 #include <boost/format.hpp>
 #include <boost/lexical_cast.hpp>
-#include <boost/algorithm/string.hpp>
-// Needed for the new HTTP download path: we write bodies to disk via
-// boost::nowide::ofstream and build paths with boost::filesystem.
-#include <boost/nowide/fstream.hpp>
 
 #include "Widgets/CheckBox.hpp"
 #include "Widgets/Label.hpp"
 
 #include "MsgDialog.hpp"
+#include "Printer/PrinterFileSystem.h"
 #include "PartSkipDialog.hpp"
 #include "SkipPartCanvas.hpp"
 #include "MediaPlayCtrl.h"
+
+#include "DeviceCore/DevManager.h"
+#include "libslic3r/Log.hpp"
 
 //cj_4
 #include <algorithm>
@@ -50,6 +50,8 @@
 #endif
 
 namespace Slic3r { namespace GUI {
+extern wxString hide_passwd(wxString url, std::vector<wxString> const &passwords);
+extern void     refresh_agora_url(char const *device, char const *dev_ver, char const *channel, void *context, void (*callback)(void *context, char const *url));
 
 StateColor percent_bg(std::pair<wxColour, int>(wxColour(255, 255, 255), StateColor::Disabled),
                       std::pair<wxColour, int>(wxColour(255, 255, 255), StateColor::Pressed),
@@ -412,14 +414,27 @@ std::string PartSkipDialog::create_tmp_path()
     buf << "/qidi_task/";
     buf << m_timestamp;
 
+//y
+#if 0
+    if (m_obj) {
+        const auto& dev_id = m_obj->get_dev_id();
+        buf << dev_id.substr(0, 3) << "_";
+        buf << dev_id.substr(dev_id.length() - 3, 3) << "_";
+        buf << m_obj->job_id_ << "/";
+    } else {
+        buf << 1 << "_" << 1 << "/";
+    }
+#endif
     std::string dev_tag = m_dev_id.empty() ? std::string("unknown") : m_dev_id;
     buf << dev_tag << "/";
+//y
 
     std::string tmp_path = (parent_path / buf.str()).string();
 
     //cj_4
     // Use boost::filesystem directly now that DeviceManager.hpp (which used to
     // transitively bring in the `fs` alias) is no longer included here.
+    //if (!std::filesystem::exists(tmp_path + "Metadata/") && !fs::create_directories(tmp_path + "Metadata/")) { wxMessageBox("create file failed."); }
     if (!boost::filesystem::exists(tmp_path + "Metadata/") &&
         !boost::filesystem::create_directories(tmp_path + "Metadata/")) {
         wxMessageBox("create file failed.");
@@ -436,6 +451,14 @@ bool PartSkipDialog::is_local_file_existed(const std::vector<std::string> &local
     // slice_info.config without needing any push channel.
     (void) local_paths;
     return false;
+#if 0
+    if (m_obj && (m_obj->job_id_.empty() || m_obj->job_id_ == "0")) return false;
+
+    for (auto path : local_paths) {
+        if (!std::filesystem::exists(path)) { return false; }
+    }
+    return true;
+#endif
 }
 
 //cj_4
@@ -445,11 +468,44 @@ bool PartSkipDialog::is_local_file_existed(const std::vector<std::string> &local
 void PartSkipDialog::DownloadPartsFile()
 {
     BOOST_LOG_TRIVIAL(info) << "part skip: create temp path begin.";
-    m_tmp_path = create_tmp_path();
-    BOOST_LOG_TRIVIAL(info) << "part skip: create temp path end, path=" << m_tmp_path;
+    m_tmp_path = create_tmp_path(); // wxGetApp().app_config->get("download_path");
+    BOOST_LOG_TRIVIAL(info) << "part skip: create temp path end.";
 
     m_local_paths.clear();
     m_target_paths.clear();
+
+#if 0
+    m_plate_idx = m_obj ? m_obj->m_plate_index : -1;
+    if (m_plate_idx < 0) {
+        m_plate_idx = 1;
+        BOOST_LOG_TRIVIAL(warning) << "part skip: printer plate index is invalid.";
+    }
+
+    m_local_paths.push_back(m_tmp_path + "Metadata/pick_" + std::to_string(m_plate_idx) + ".png");
+    m_local_paths.push_back(m_tmp_path + "Metadata/model_settings.config");
+    m_local_paths.push_back(m_tmp_path + "Metadata/slice_info.config");
+
+    m_target_paths.push_back("Metadata/pick_" + std::to_string(m_plate_idx) + ".png");
+    m_target_paths.push_back("Metadata/model_settings.config");
+    m_target_paths.push_back("Metadata/slice_info.config");
+
+    if (!is_local_file_existed(m_local_paths)) {
+        if (!m_file_sys) {
+            m_file_sys = boost::make_shared<PrinterFileSystem>();
+            m_file_sys->Attached();
+            m_file_sys->Bind(EVT_STATUS_CHANGED, &PartSkipDialog::OnFileSystemEvent, this);
+            m_file_sys->Bind(EVT_RAMDOWNLOAD, &PartSkipDialog::OnFileSystemResult, this);
+            m_file_sys->Start();
+            BOOST_LOG_TRIVIAL(info) << "part skip: print file system start.";
+        } else {
+            m_file_sys->Retry();
+            BOOST_LOG_TRIVIAL(info) << "part skip: print file system retry.";
+        }
+    } else {
+        m_file_sys->SendExistedFile();
+        BOOST_LOG_TRIVIAL(info) << "part skip: local parts info file is existed.";
+    }
+#endif
 
     const std::string pick_name  = "pick_" + std::to_string(m_plate_idx) + ".png";
     const std::string model_name = "model_settings.config";
@@ -470,7 +526,143 @@ void PartSkipDialog::DownloadPartsFile()
         DownloadOneFile(m_target_paths[i], m_local_paths[i]);
     }
 }
+// actor
+void PartSkipDialog::fetchUrl(boost::weak_ptr<PrinterFileSystem> wfs)
+{
+    boost::shared_ptr fs(wfs.lock());
+    if (!fs) return;
 
+    DeviceManager *dm  = GUI::wxGetApp().getDeviceManager();
+    MachineObject *obj = dm->get_selected_machine();
+
+    if (obj == nullptr) {
+        fs->SetUrl("0");
+        return;
+    }
+    std::string dev_ver = obj->get_ota_version();
+    std::string dev_id  = obj->get_dev_id();
+    // int         remote_proto = obj->get_file_remote();
+
+    NetworkAgent *agent         = wxGetApp().getAgent();
+    std::string   agent_version = agent ? agent->get_version() : "";
+
+    auto url_state = m_url_state;
+    if (obj->is_lan_mode_printer()) { url_state = URL_TCP; }
+
+    if (agent) {
+        switch (url_state) {
+        case URL_TCP: {
+            std::string devIP      = obj->get_dev_ip();
+            std::string accessCode = obj->get_access_code();
+            std::string tcp_url    = "qidi:///local/" + devIP + "?port=6000&user=" + "qdtp" + "&passwd=" + accessCode;
+            CallAfter([=] {
+                boost::shared_ptr fs(wfs.lock());
+                if (!fs) return;
+                if (boost::algorithm::starts_with(tcp_url, "qidi:///")) {
+                    fs->SetUrl(tcp_url);
+                } else {
+                    fs->SetUrl("3");
+                }
+            });
+            break;
+        }
+        case URL_TUTK: {
+            std::string protocols[] = {"", "\"tutk\"", "\"agora\"", "\"tutk\",\"agora\""};
+            agent->get_camera_url(obj->get_dev_id() + "|" + dev_ver + "|" + protocols[3], [this, wfs, m = dev_id, v = agent->get_version(), dv = dev_ver](std::string url)
+                {
+                if (boost::algorithm::starts_with(url, "qidi:///")) {
+                    url += "&device=" + m;
+                    url += "&net_ver=" + v;
+                    url += "&dev_ver=" + dv;
+                    url += "&refresh_url=" + boost::lexical_cast<std::string>(&refresh_agora_url);
+                    url += "&cli_id=" + wxGetApp().app_config->get("slicer_uuid");
+                    url += "&cli_ver=" + std::string(SLIC3R_VERSION);
+                }
+                CallAfter([=] {
+                    boost::shared_ptr fs(wfs.lock());
+                    if (!fs) return;
+                    if (boost::algorithm::starts_with(url, "qidi:///")) {
+                        fs->SetUrl(url);
+                    } else {
+                        fs->SetUrl("3");
+                    }
+                });
+            });
+            break;
+        }
+        default: break;
+        }
+    }
+}
+// controller
+void PartSkipDialog::OnFileSystemEvent(wxCommandEvent &e)
+{
+    e.Skip();
+    auto              wfs = boost::weak_ptr(m_file_sys);
+    boost::shared_ptr fs(wfs.lock());
+    if (!fs) return;
+
+    wxString msg;
+    int      status = e.GetInt();
+    // int      extra  = e.GetExtraLong();
+
+    switch (status) {
+    case PrinterFileSystem::Initializing:
+    case PrinterFileSystem::Connecting: break;
+    case PrinterFileSystem::ListSyncing: {
+        m_file_sys->GetPickImages(m_local_paths, m_target_paths);
+        break;
+    }
+    case PrinterFileSystem::Failed: {
+        m_file_sys->Stop();
+        if (m_url_state == URL_TCP) {
+            m_url_state = URL_TUTK;
+            m_file_sys->SetUrl("3");
+            m_file_sys->Retry();
+            BOOST_LOG_TRIVIAL(info) << "part skip: print file system connnect failed first.";
+        } else {
+            m_file_sys->SendConnectFail();
+            BOOST_LOG_TRIVIAL(info) << "part skip: print file system connnect failed second.";
+        }
+        break;
+    }
+    case PrinterFileSystem::Reconnecting: break;
+    }
+    if (e.GetInt() == PrinterFileSystem::Initializing) {
+        CallAfter([=] {
+            boost::shared_ptr fs(wfs.lock());
+            if (!fs) return;
+            fetchUrl(boost::weak_ptr(fs));
+            BOOST_LOG_TRIVIAL(info) << "part skip: fetch url, get parts info files from printer.";
+        });
+    }
+}
+
+// reseter: [TCP -> TUTK(TCP)] -> [TCP -> TUTK(TCP)]
+void PartSkipDialog::OnFileSystemResult(wxCommandEvent &event)
+{
+    int result = event.GetInt();
+    m_loading_icon->Stop();
+    if (result == 0) {
+        InitDialogUI();
+        SetSimplebookPage(2);
+        m_file_sys->Stop();
+        BOOST_LOG_TRIVIAL(info) << "part skip: on file system result success.";
+    } else {
+        m_url_state = URL_TCP;
+        SetSimplebookPage(1);
+        m_file_sys->Stop();
+        BOOST_LOG_TRIVIAL(info) << "part skip: on file system result failed.";
+    }
+}
+
+void PartSkipDialog::InitSchedule(MachineObject *obj)
+{
+    m_obj = obj;
+    SetSimplebookPage(0);
+    m_loading_icon->Play();
+    DownloadPartsFile();
+}
 
 //y84
 void PartSkipDialog::DownloadOneFile(const std::string &remote_name, const std::string &local_path)
@@ -504,7 +696,7 @@ void PartSkipDialog::DownloadOneFile(const std::string &remote_name, const std::
         }
     //y84
     } else {
-        //y84: frp Éè±¸µÄ .temp ÎÄ¼þ×ß QIDIDeviceApi Òì²½ HTTP ÏÂÔØ£¨device ÄÚ²¿Â·¾¶²»±» frp Í¨µÀÖ§³Ö£©¡£
+        //y84: frp è®¾å¤‡çš„ .temp æ–‡ä»¶èµ° QIDIDeviceApi å¼‚æ­¥ HTTP ä¸‹è½½ï¼ˆdevice å†…éƒ¨è·¯å¾„ä¸è¢« frp é€šé“æ”¯æŒï¼‰ã€‚
         if (!dev || dev->m_frp_url.empty()) {
             BOOST_LOG_TRIVIAL(warning) << "part skip: empty FRP url, skip download.";
             m_download_failed.store(true);
@@ -555,7 +747,7 @@ void PartSkipDialog::InitSchedule(const std::string &frp_url, const std::string 
     // identifier, the live excluded-objects list pushed from Klipper, and
     // the plate index for the current print job.
     // The skipped state no longer comes from slice_info.config's XML
-    // attribute ¡ª it is resolved against m_excluded_objects in InitDialogUI.
+    // attribute â€” it is resolved against m_excluded_objects in InitDialogUI.
     m_frp_url = frp_url;
     m_dev_id  = dev_id;
     m_excluded_objects = excluded_objects;
@@ -568,9 +760,12 @@ void PartSkipDialog::InitSchedule(const std::string &frp_url, const std::string 
 void PartSkipDialog::OnRetryButton(wxCommandEvent &event)
 {
     event.Skip();
+   
     //cj_4
+    //InitSchedule(m_obj);
     // Retry uses the cached frp/dev_id/excluded_objects/plate_idx from the previous call.
     InitSchedule(m_frp_url, m_dev_id, m_excluded_objects, m_plate_idx);
+    
     Refresh();
 }
 
@@ -700,6 +895,7 @@ void PartSkipDialog::InitDialogUI()
     BOOST_LOG_TRIVIAL(info) << "part skip: load canvas pick image end.";
 
     std::string bg_image_name;
+    //y
     //if (m_obj && m_obj->is_series_o())
     //    bg_image_name = "skippart_bg_o.png";
     //else if (m_obj && m_obj->printer_type == "N1")
@@ -719,18 +915,28 @@ void PartSkipDialog::InitDialogUI()
         // comparison because Klipper normalises names to lowercase while
         // slice_info.config may retain original casing.
         for (const auto &part : parse_result) {
+        	//y
+        	//m_parts_state[part.identify_id] = part.state;
             bool is_skipped = std::find_if(m_excluded_objects.begin(), m_excluded_objects.end(),
                 [&part](const std::string& excluded_name) {
                     return boost::iequals(excluded_name, part.name);
                 }) != m_excluded_objects.end();
             m_parts_state[part.identify_id] = is_skipped ? PartState::psSkipped : PartState::psUnCheck;
+            
             m_parts_name[part.identify_id]  = part.name;
         }
+//y
+#if 0
+        if (m_obj) {
+            std::vector<int> partskip_ids = m_obj->m_partskip_ids;
+            for (auto part_id : partskip_ids) { m_parts_state[part_id] = PartState::psSkipped; }
+        }
+#endif
 
         for (const auto &[part_id, part_state] : m_parts_state) {
             auto line_sizer = new wxBoxSizer(wxHORIZONTAL);
-			auto checkbox = new CheckBox(m_list_view);
-			auto label = new Label(m_list_view, wxEmptyString);
+            auto checkbox   = new CheckBox(m_list_view);
+            auto label      = new Label(m_list_view, wxEmptyString);
 
             checkbox->Bind(
                 wxEVT_TOGGLEBUTTON,
@@ -760,7 +966,6 @@ void PartSkipDialog::InitDialogUI()
             }
             label->SetLabel(wxString::FromUTF8(m_parts_name[part_id]));
             label->SetBackgroundColour(*wxWHITE);
-            label->SetForegroundColour(wxColor(107, 107, 107));
             label->Wrap(-1);
             label->SetMinSize(wxSize(-1, FromDIP(18)));
             checkbox->SetBackgroundColour(*wxWHITE);
@@ -776,6 +981,7 @@ void PartSkipDialog::InitDialogUI()
     }
 
     m_scroll_sizer->Layout();
+    wxGetApp().UpdateDarkUIWin(m_list_view);
     m_list_view->FitInside();
     UpdateApplyButtonStatus();
     UpdateCountLabel();
@@ -784,11 +990,28 @@ void PartSkipDialog::InitDialogUI()
     BOOST_LOG_TRIVIAL(info) << "part skip: unlock parts info from printer.";
 }
 
-//cj_4
-// UpdatePartsStateFromPrinter(MachineObject*) was removed: the skipped state
-// now comes directly from slice_info.config, which is re-downloaded every
-// time the dialog is opened. There is no live push channel to merge into the
-// current UI.
+void PartSkipDialog::UpdatePartsStateFromPrinter(MachineObject *obj)
+{
+    if (m_print_lock) {
+        BOOST_LOG_TRIVIAL(info) << "part skip: parts info from printer is locked.";
+        return;
+    }
+    m_obj = obj;
+    if (m_obj) {
+        bool             update_flag  = false;
+        std::vector<int> partskip_ids = m_obj->m_partskip_ids;
+        for (auto part_id : partskip_ids) {
+            if (m_parts_state[part_id] != PartState::psSkipped) {
+                m_parts_state[part_id] = PartState::psSkipped;
+                update_flag            = true;
+            }
+        }
+        if (update_flag) {
+            m_canvas->UpdatePartsInfo(GetPartsInfo());
+            UpdateDialogUI();
+        }
+    }
+}
 
 void PartSkipDialog::UpdateDialogUI()
 {
@@ -917,6 +1140,22 @@ void PartSkipDialog::OnApplyDialog(wxCommandEvent &event)
                                 << (all_skipped ? "true" : "false")
                                 << " (command dispatch not implemented).";
         EndModal(wxID_OK);
+#if 0
+        if (m_obj) {
+            BOOST_LOG_TRIVIAL(info) << "part skip: skipping " << m_partskip_ids.size() << " objects.";
+
+            if (all_skipped) {
+                m_obj->command_task_abort();
+                BOOST_LOG_TRIVIAL(info) << "part skip: command skip all parts, abort task.";
+            } else if (m_partskip_ids.size() > 0) {
+                m_obj->command_task_partskip(m_partskip_ids);
+                BOOST_LOG_TRIVIAL(info) << "part skip: command skip " << m_partskip_ids.size() << " parts.";
+            }
+            EndModal(wxID_OK);
+        } else {
+            BOOST_LOG_TRIVIAL(warning) << "part skip: machine object is null.";
+        }
+#endif
     }
 }
 

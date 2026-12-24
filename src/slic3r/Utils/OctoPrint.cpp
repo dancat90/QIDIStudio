@@ -1,10 +1,9 @@
-#include "OctoPrint.hpp"
+﻿#include "OctoPrint.hpp"
 
 #include <algorithm>
 #include <sstream>
 #include <exception>
 #include <boost/format.hpp>
-#include <boost/log/trivial.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/algorithm/string/predicate.hpp>
@@ -15,10 +14,13 @@
 
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/I18N.hpp"
-#include "slic3r/GUI/GUI.hpp"
 #include "Http.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Log.hpp"
+
+//y
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/Plater.hpp"
 
 //B
 #include "slic3r/GUI/format.hpp"
@@ -102,7 +104,7 @@ std::string substitute_host(const std::string& orig_addr, std::string sub_addr)
 } //namespace
 #endif // WIN32
 
-OctoPrint::OctoPrint(DynamicPrintConfig *config, bool add_port)
+OctoPrint::OctoPrint(DynamicPrintConfig *config)
     : m_host(config->opt_string("print_host"))
     , m_show_ip(config->opt_string("print_host"))
     , m_apikey(config->opt_string("printhost_apikey"))
@@ -152,6 +154,7 @@ bool OctoPrint::test(wxString &msg) const
                 }
             }
             catch (const std::exception &) {
+                BOOST_LOG_TRIVIAL(warning) << current_exception_message();
                 res = false;
                 msg = "Could not parse server response";
             }
@@ -625,7 +628,7 @@ bool OctoPrint::send_msg_to_printer(std::string api, std::string msg) const
 }
 
 SL1Host::SL1Host(DynamicPrintConfig *config) : 
-    OctoPrint(config, false),
+    OctoPrint(config),
     m_authorization_type(dynamic_cast<const ConfigOptionEnum<AuthorizationType>*>(config->option("printhost_authorization_type"))->value),
     m_username(config->opt_string("printhost_user")),
     m_password(config->opt_string("printhost_password"))
@@ -670,7 +673,7 @@ void SL1Host::set_auth(Http &http) const
 
 // PrusaLink
 PrusaLink::PrusaLink(DynamicPrintConfig* config) :
-    OctoPrint(config, false),
+    OctoPrint(config),
     m_authorization_type(dynamic_cast<const ConfigOptionEnum<AuthorizationType>*>(config->option("printhost_authorization_type"))->value),
     m_username(config->opt_string("printhost_user")),
     m_password(config->opt_string("printhost_password"))

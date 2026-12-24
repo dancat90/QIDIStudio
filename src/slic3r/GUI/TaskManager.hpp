@@ -5,7 +5,8 @@
 #include "slic3r/Utils/NetworkAgent.hpp"
 
 #include <boost/date_time/posix_time/posix_time.hpp>
-#include <boost/log/trivial.hpp>
+#include "libslic3r/Log.hpp"
+
 
 namespace Slic3r { 
 
@@ -40,7 +41,7 @@ public:
 
     TaskState state() { return m_state; }
     void set_state(TaskState ts) {
-        // BOOST_LOG_TRIVIAL(trace) << "TaskStateInfo set state = " << get_task_state_enum_str(ts);
+        BOOST_LOG_TRIVIAL(trace) << "TaskStateInfo set state = " << get_task_state_enum_str(ts);
         m_state = ts;
         if (m_state_changed_fn) {
             m_state_changed_fn(m_state, m_sending_percent);

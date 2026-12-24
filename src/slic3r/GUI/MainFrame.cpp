@@ -1,6 +1,4 @@
 #include "MainFrame.hpp"
-#include "QDSPrinterWebView.hpp"
-
 #include "GLToolbar.hpp"
 #include <wx/panel.h>
 #include <wx/notebook.h>
@@ -17,14 +15,15 @@
 #include <wx/debug.h>
 
 #include <boost/algorithm/string/predicate.hpp>
-#include <boost/log/trivial.hpp>
 #include <boost/property_tree/ptree.hpp>
+#include <boost/nowide/convert.hpp>
 
 #include "libslic3r/Print.hpp"
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/SLAPrint.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Thread.hpp"
 
 #include "Tab.hpp"
 #include "ProgressStatusBar.hpp"
@@ -49,11 +48,17 @@
 #include "Widgets/ProgressDialog.hpp"
 #include "BindDialog.hpp"
 #include "../Utils/MacDarkMode.hpp"
+#include "../Utils/MacUtils.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <fstream>
+#include <mutex>
 #include <string_view>
+#include <thread>
 
 #include "GUI_App.hpp"
+#include "libslic3r/PerfTrace.hpp"
 #include "UnsavedChangesDialog.hpp"
 #include "MsgDialog.hpp"
 #include "Notebook.hpp"
@@ -61,6 +66,7 @@
 #include "GUI_ObjectList.hpp"
 #include "NotificationManager.hpp"
 #include "MarkdownTip.hpp"
+#include "ParamTooltip.hpp"
 #include "NetworkTestDialog.hpp"
 #include "ConfigWizard.hpp"
 #include "Widgets/WebView.hpp"
@@ -69,6 +75,7 @@
 #include "FilamentMapDialog.hpp"
 //cj_2
 #include "QDSDeviceManager.hpp"
+#include "QDSPrinterWebView.hpp"
 
 #include "DeviceCore/DevManager.h"
 #include "slic3r/GUI/DeviceWeb/DeviceWebPage.hpp"
@@ -78,8 +85,12 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <wtsapi32.h>
+#pragma comment(lib, "wtsapi32.lib")
 #endif // _WIN32
 #include <slic3r/GUI/CreatePresetsDialog.hpp>
+#include "libslic3r/Log.hpp"
+#include "libslic3r/Utils.hpp"
 
 //y
 #if QDT_RELEASE_TO_PUBLIC
@@ -87,7 +98,6 @@
 #endif
 namespace Slic3r {
 namespace GUI {
-
 
 wxDEFINE_EVENT(EVT_SELECT_TAB, wxCommandEvent);
 wxDEFINE_EVENT(EVT_HTTP_ERROR, wxCommandEvent);
@@ -133,6 +143,12 @@ static bool should_skip_fit_camera_shortcut(Plater *plater)
     return is_gizmo_running(plater->get_view3D_canvas3D()) ||
            is_gizmo_running(plater->get_assmeble_canvas3D()) ||
            is_gizmo_running(plater->get_current_canvas3D());
+}
+
+static bool should_block_window_resize_for_assembly(Plater *plater)
+{
+    GLCanvas3D *canvas = plater ? plater->get_assmeble_canvas3D() : nullptr;
+    return canvas && canvas->is_assembly_play_or_export_mode();
 }
 
 enum class ERescaleTarget
@@ -217,14 +233,20 @@ static const wxString ctrl = _L("Ctrl+");
 
 MainFrame::MainFrame() :
 DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_STYLE, "mainframe")
-    , m_printhost_queue_dlg(new PrintHostQueueDialog(this))
     // QDS
     , m_recent_projects(18)
     , m_settings_dialog(this)
-    , diff_dialog(this)
 {
+    PERF_TRACE("startup.creating_main_window");
+
+    // DiffPresetDialog / PrintHostQueueDialog are created on first use (see
+    // diff_dialog() / printhost_queue_dlg()) so startup skips dual PresetBundle
+    // copies and queue-dialog UI build.
+
 #ifdef __WXOSX__
     set_miniaturizable(GetHandle());
+    // set_miniaturizable() ÊääÊ†áÈ¢òÊ†èËÆæÊàêÈÄèÊòéÔºå‰ºöË∏©Âà∞ macOS 27.2 ÁöÑ AppKit bugÔºåÂøÖÈ°ªÁ¥ßË∑üÁùÄË£Ö‰∏äÂèåÂáªÁº©ÊîæÁöÑhook
+    install_titlebar_zoom_workaround(GetHandle());
 #endif
 
 #ifdef _WIN32
@@ -233,6 +255,18 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
     // DWM can't efficiently composite a frameless window during drag.
     MARGINS margins = {0, 0, 0, 1};
     DwmExtendFrameIntoClientArea((HWND)GetHandle(), &margins);
+
+    // Lock / unlock notices, logged in MSWWindowProc to place display changes on a timeline.
+    if (!::WTSRegisterSessionNotification((HWND)GetHandle(), NOTIFY_FOR_THIS_SESSION))
+        BOOST_LOG_TRIVIAL(warning) << KV(log_key::ret, ::GetLastError()) << "session notification register failed";
+
+    // Starting point for the DPI changes logged later.
+    // The screen DC gives the system DPI; GetDpiForSystem does not exist before Windows 10 and stops the exe loading.
+    HDC       screen_dc  = ::GetDC(nullptr);
+    const int system_dpi = ::GetDeviceCaps(screen_dc, LOGPIXELSY);
+    ::ReleaseDC(nullptr, screen_dc);
+    BOOST_LOG_TRIVIAL(info) << "display at start window_dpi=" << GetDPI().y << " system_dpi=" << system_dpi
+                            << " scale=" << scale_factor() << " em=" << em_unit() << " monitors=" << ::GetSystemMetrics(SM_CMONITORS);
 #endif
 
     if (!wxGetApp().app_config->has("user_mode")) {
@@ -248,12 +282,6 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
     if (max_recent_count_str.ToLong(&max_recent_count))
         set_max_recent_count((int)max_recent_count);
 
-    //reset log level
-    auto loglevel = wxGetApp().app_config->get("severity_level");
-    std::map<std::string, int> wx_log_levels{{"fatal", wxLOG_FatalError}, {"error", wxLOG_FatalError}, {"warning", wxLOG_Warning},
-                                             {"info", wxLOG_Info},        {"debug", wxLOG_Debug},      {"trace", wxLOG_Trace}};
-    wxLog::SetLogLevel(wx_log_levels[loglevel]);
-
     // QDS
     m_recent_projects.SetMenuPathStyle(wxFH_PATH_SHOW_ALWAYS);
     MarkdownTip::Recreate(this);
@@ -264,6 +292,10 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
 #ifndef __APPLE__
     m_topbar         = new QDTTopbar(this);
 #else
+    // custom dock menu items
+    m_taskbar_icon = std::make_unique<QIDIStudioTaskBarIcon>(wxTBI_DOCK);
+
+    // custom topbar
     auto panel_topbar = new wxPanel(this, wxID_ANY);
     panel_topbar->SetBackgroundColour(wxColour(38, 46, 48));
     auto sizer_tobar = new wxBoxSizer(wxVERTICAL);
@@ -303,28 +335,21 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
 	});
 #endif
 
-#ifdef __APPLE__
-    // Initialize the docker task bar icon.
-    switch (wxGetApp().get_app_mode()) {
-    default:
-    case GUI_App::EAppMode::Editor:
-        m_taskbar_icon = std::make_unique<QIDIStudioTaskBarIcon>(wxTBI_DOCK);
-        m_taskbar_icon->SetIcon(wxIcon(Slic3r::var("QIDIStudio-mac_256px.ico"), wxBITMAP_TYPE_ICO), "QIDIStudio");
-        break;
-    case GUI_App::EAppMode::GCodeViewer:
-        break;
-    }
-#endif // __APPLE__
-
     // Load the icon either from the exe, or from the ico file.
     SetIcon(main_frame_icon(wxGetApp().get_app_mode()));
 
     // initialize tabpanel and menubar
-    init_tabpanel();
-    if (wxGetApp().is_gcode_viewer())
-        init_menubar_as_gcodeviewer();
-    else
-        init_menubar_as_editor();
+    {
+        PERF_TRACE("startup.mainframe.init_tabpanel");
+        init_tabpanel();
+    }
+    {
+        PERF_TRACE("startup.mainframe.menubar");
+        if (wxGetApp().is_gcode_viewer())
+            init_menubar_as_gcodeviewer();
+        else
+            init_menubar_as_editor();
+    }
 
     // QDS
 #if 0
@@ -388,7 +413,7 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
     //Bind(wxEVT_MENU, [this](wxCommandEvent&) { m_plater->paste_from_clipboard(); }, wxID_HIGHEST + wxID_PASTE);
     //Bind(wxEVT_MENU, [this](wxCommandEvent&) { m_plater->cut_selection_to_clipboard(); }, wxID_HIGHEST + wxID_CUT);
     Bind(wxEVT_SIZE, [this](wxSizeEvent&) {
-            // BOOST_LOG_TRIVIAL(trace) << "mainframe: size changed, is maximized = " << this->IsMaximized();
+            BOOST_LOG_TRIVIAL(trace) << "mainframe: size changed, is maximized = " << this->IsMaximized();
 #ifndef __APPLE__
             if (this->IsMaximized()) {
                 m_topbar->SetWindowSize();
@@ -396,11 +421,20 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
                 m_topbar->SetMaximizedSize();
             }
 #endif
+        if (should_block_window_resize_for_assembly(m_plater))
+            return;
+
 #ifdef _WIN32
         if (m_is_in_move_or_resize) {
             ULONGLONG now = GetTickCount64();
-            if (now - m_last_resize_layout_ms < 33)
+            if (now - m_last_resize_layout_ms < 33) {
+                // Throttling the full layout keeps the 3D views cheap while dragging, but the
+                // topbar cannot be skipped: it is a child window, so a stale (still wider) topbar
+                // keeps its window controls and title laid out past the frame's client area, where
+                // they are clipped away - leaving what looks like empty space where the buttons were.
+                if (m_topbar) m_topbar->UpdateToolbarWidth(GetClientSize().GetWidth());
                 return;
+            }
             m_last_resize_layout_ms = now;
         }
 #endif
@@ -454,22 +488,7 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
     update_layout();
     sizer->SetSizeHints(this);
 
-    // QDS: fix taskbar overlay on windows
 #ifdef WIN32
-    auto setMaxSize = [this]() {
-        wxDisplay display(this);
-        auto size = display.GetClientArea().GetSize();
-        HWND      hWnd = GetHandle();
-        RECT      borderThickness;
-        SetRectEmpty(&borderThickness);
-        AdjustWindowRectEx(&borderThickness, GetWindowLongPtr(hWnd, GWL_STYLE), FALSE, 0);
-        SetMaxSize(size + wxSize{-borderThickness.left + borderThickness.right, -borderThickness.top + borderThickness.bottom});
-    };
-    this->Bind(wxEVT_DPI_CHANGED, [setMaxSize](auto & e) {
-        setMaxSize();
-        e.Skip();
-        });
-    setMaxSize();
     // SetMaximize already position window at left/top corner, even if Windows Task Bar is at left side.
     // Not known why, but fix it here
     this->Bind(wxEVT_MAXIMIZE, [this](auto &e) {
@@ -477,8 +496,7 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
         auto pos = display.GetClientArea().GetPosition();
         HWND      hWnd = GetHandle();
         RECT      borderThickness;
-        SetRectEmpty(&borderThickness);
-        AdjustWindowRectEx(&borderThickness, GetWindowLongPtr(hWnd, GWL_STYLE), FALSE, 0);
+        get_window_frame_for_dpi(hWnd, GetWindowLongPtr(hWnd, GWL_STYLE), borderThickness);
         Move(pos + wxPoint{borderThickness.left, borderThickness.top});
         e.Skip();
     });
@@ -497,11 +515,11 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
 
     // declare events
     Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& event) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< ": mainframe received close_widow event";
+        BOOST_LOG_TRIVIAL(info) << "mainframe received close_widow event";
         if (event.CanVeto() && m_plater->get_view3D_canvas3D()->get_gizmos_manager().is_in_editing_mode(true)) {
             // prevents to open the save dirty project dialog
             event.Veto();
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< "cancelled by gizmo in editing";
+            BOOST_LOG_TRIVIAL(info) << "cancelled by gizmo in editing";
             return;
         }
 
@@ -510,6 +528,14 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
         //    event.Veto();
         //    return;
         //}
+        // Runs before close_with_confirm() so that a save triggered from here marks
+        // the plater dirty in time for the "save project" prompt to pick it up.
+        if (event.CanVeto() && !confirm_project_page_can_leave([this] { Close(); })) {
+            event.Veto();
+            BOOST_LOG_TRIVIAL(info) << "cancelled or deferred by the project page";
+            return;
+        }
+
         auto check = [](bool yes_or_no) {
             if (yes_or_no)
                 return true;
@@ -518,14 +544,17 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
 
         // QDS: close save project
         int result;
-        if (event.CanVeto() && ((result = m_plater->close_with_confirm(check)) == wxID_CANCEL)) {
+        if (((result = m_plater->close_with_confirm(check, event.CanVeto())) == wxID_CANCEL) && event.CanVeto()) {
             event.Veto();
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< "cancelled by close_with_confirm selection";
+            BOOST_LOG_TRIVIAL(info) << "cancelled by close_with_confirm selection";
             return;
         }
         if (event.CanVeto() && !wxGetApp().check_print_host_queue()) {
             event.Veto();
             return;
+        }
+        if (GLCanvas3D *canvas = m_plater->get_assmeble_canvas3D()) {
+            canvas->close_project_and_save_assembly_steps_tree();
         }
 
     #if 0 // QDS
@@ -578,6 +607,9 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
                 j["color_painting"] = get_value(GLGizmosManager::convert_gizmo_type_to_string(GLGizmosManager::EType::MmuSegmentation));
                 j["brimears"]            = get_value(GLGizmosManager::convert_gizmo_type_to_string(GLGizmosManager::EType::BrimEars));
                 j["assembly_view"] = get_value("assembly_view");
+                j["assembly_view_export_pdf"] = get_value("assembly_view_export_pdf");
+                j["assembly_view_export_markdown"] = get_value("assembly_view_export_markdown");
+                j["assembly_view_export_mp4"] = get_value("assembly_view_export_mp4");
 
                 agent->track_event("key_func", j.dump());
 
@@ -621,9 +653,18 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
                 agent->track_event("device_ctrl", j.dump());
             }
         }
-        catch (...) {}
+        catch (...) {
+            BOOST_LOG_TRIVIAL(warning) << current_exception_message();
+        }
 
         MarkdownTip::ExitTip();
+
+        // Plater::reset() tears down every ObjectList node. An open cell editor (e.g. the plate name
+        // being renamed) still refers to one of them through the renderer's own item, and shutdown()'s
+        // Show(false) kill-focuses that editor, which reads the item back. Close the editor here, while
+        // the node it points at is still alive.
+        if (ObjectList* obj_list = wxGetApp().obj_list())
+            obj_list->cancel_item_editing();
 
         m_plater->reset();
         
@@ -635,7 +676,7 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
 
         wxGetApp().remove_mall_system_dialog();
         event.Skip();
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< ": mainframe finished process close_widow event";
+        BOOST_LOG_TRIVIAL(info) << "mainframe finished process close_widow event";
     });
 
     //FIXME it seems this method is not called on application start-up, at least not on Windows. Why?
@@ -693,6 +734,7 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
 #ifdef __APPLE__
         if (evt.CmdDown() && (evt.GetKeyCode() == 'H')) {
             // Pass Cmd+H through to the macOS application menu so the
+            // standard "Hide QIDIStudio" action fires.  Without evt.Skip()
             // wxEVT_CHAR_HOOK consumes the event and macOS never sees it.
             evt.Skip();
             return;
@@ -711,7 +753,20 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
             }
             return;}
 #endif
-        if (evt.CmdDown() && evt.GetKeyCode() == 'R') { if (m_slice_enable) { wxGetApp().plater()->update(true, true); wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SLICE_PLATE)); this->m_tabpanel->SetSelection(tpPreview); } return; }
+        // on_action_slice_plate already switches to the Preview tab via select_view_3D("Preview").
+        // Do NOT also SetSelection(tpPreview) here: that posts a second preview-enter event whose
+        // do_reslice would run the version-policy guard a second time (double dialog on a blocked version).
+        if (evt.CmdDown() && evt.GetKeyCode() == 'R') {
+            if (wxGetApp().check_slice_version_policy() && m_slice_enable) {
+                wxGetApp().plater()->update(true, true);
+                wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SLICE_PLATE));
+                if (m_tabpanel && m_tabpanel->GetSelection() != (int) tpPreview) {
+                    m_tabpanel->ChangeSelection(tpPreview);
+                    m_last_selected_tab = tpPreview;
+                }
+            }
+            return;
+        }
         if (evt.CmdDown() && evt.ShiftDown() && evt.GetKeyCode() == 'G') {
             m_plater->apply_background_progress();
             m_print_enable = get_enable_print_status();
@@ -723,7 +778,7 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
             return;
         }
         else if (evt.CmdDown() && evt.GetKeyCode() == 'G') { if (can_export_gcode()) { wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_EXPORT_SLICED_FILE)); } evt.Skip(); return; }
-        if (evt.CmdDown() && evt.GetKeyCode() == 'J') { m_printhost_queue_dlg->Show(); return; }
+        if (evt.CmdDown() && evt.GetKeyCode() == 'J') { printhost_queue_dlg()->Show(); return; }
         if (evt.CmdDown() && evt.GetKeyCode() == 'N') { m_plater->new_project(); return;}
         if (evt.CmdDown() && evt.GetKeyCode() == 'O') { m_plater->load_project(); return;}
         if (evt.CmdDown() && evt.ShiftDown() && evt.GetKeyCode() == 'S') { if (can_save_as()) m_plater->save_project(true); return;}
@@ -773,6 +828,27 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
             return;
         }
 
+        // The single-letter scene shortcuts (gizmos, arrange, auto-orient, labels) are dispatched from
+        // GLCanvas3D::on_char and GLGizmosManager::on_char, which both listen to wxEVT_CHAR. A CJK input
+        // method in native mode claims plain character keys, so the WM_CHAR those events are built from
+        // never arrives and none of the shortcuts fire. wxEVT_CHAR_HOOK still carries the raw key, so
+        // rebuild the wxEVT_CHAR from it and hand it to the focused canvas. Consuming the hook event also
+        // keeps TranslateMessage from running, hence no duplicate when no input method is in the way -- but
+        // it suppresses wxEVT_KEY_DOWN as well, so the preview stays out of this: its one-layer mode reads
+        // a plain L from Preview::update_layers_slider_from_canvas, which listens to wxEVT_KEY_DOWN.
+        if (key_code >= 'A' && key_code <= 'Z' && !evt.CmdDown() && m_plater != nullptr &&
+            !m_plater->is_preview_shown() && !wxGetApp().imgui()->want_text_input()) {
+            GLCanvas3D *canvas = m_plater->get_current_canvas3D();
+            auto *target = canvas != nullptr ? (wxWindow *) canvas->get_wxglcanvas() : nullptr;
+            if (target != nullptr && target == wxWindow::FindFocus()) {
+                wxKeyEvent e(evt);
+                e.SetEventType(wxEVT_CHAR);
+                e.SetEventObject(target);
+                wxPostEvent(target, e);
+                return;
+            }
+        }
+
         // Pass 3D view preset shortcuts directly to the current canvas. (Only 0-7 currently used but reserve 8 & 9 anyway.)
         if (evt.CmdDown() && ((key_code >= '0' && key_code <= '9') || (key_code >= WXK_NUMPAD0 && key_code <= WXK_NUMPAD9)) && m_plater) {
             if (auto *canvas = m_plater->canvas3D()) {
@@ -796,12 +872,15 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
         }
     });
     Bind(wxEVT_IDLE, ([this](wxIdleEvent &e) {
-        if (m_topbar && m_plater) {
-            m_topbar->EnableSaveItem(can_save());
-            m_topbar->EnableUndoItem(m_plater->can_undo());
-            m_topbar->EnableRedoItem(m_plater->can_redo());
-        }
-    }));
+             if (m_topbar && m_plater) {
+                 m_topbar->EnableSaveItem(can_save());
+                 m_topbar->EnableUndoItem(m_plater->can_undo());
+                 m_topbar->EnableRedoItem(m_plater->can_redo());
+             }
+             // Keep the unsaved-changes "*" in the title in sync on all platforms (#9987).
+             if (m_plater)
+                 update_title();
+         }));
 #ifdef _MSW_DARK_MODE
     wxGetApp().UpdateDarkUIWin(this);
 #endif // _MSW_DARK_MODE
@@ -848,8 +927,7 @@ static void AdjustWorkingAreaForAutoHide(const HWND hWnd, MINMAXINFO *mmi)
     if ((uState & ABS_AUTOHIDE) != ABS_AUTOHIDE) { return; }
 
     RECT borderThickness;
-    SetRectEmpty(&borderThickness);
-    AdjustWindowRectEx(&borderThickness, GetWindowLongPtr(hWnd, GWL_STYLE) & ~WS_CAPTION, FALSE, 0);
+    get_window_frame_for_dpi(hWnd, GetWindowLongPtr(hWnd, GWL_STYLE) & ~WS_CAPTION, borderThickness);
 
     // Determine taskbar position
     SHAppBarMessage(ABM_GETTASKBARPOS, &abd);
@@ -879,6 +957,80 @@ static void AdjustWorkingAreaForAutoHide(const HWND hWnd, MINMAXINFO *mmi)
     }
 }
 
+// Constrain the maximized size/position to the monitor work area. This frame is borderless
+// (no wxCAPTION), so Windows defaults ptMaxSize/ptMaxPosition to the whole monitor - covering
+// the taskbar. wxWidgets' HandleGetMinMaxInfo only touches the track size, never ptMaxSize, so
+// without this a plain Maximize() (e.g. the startup restore in window_pos_restore, which does not
+// go through the topbar maximize button) leaves the taskbar hidden until the first restore.
+static void ClampMaxToWorkArea(const HWND hWnd, MINMAXINFO *mmi)
+{
+    const auto monitor = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+    if (!monitor) { return; }
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfo(monitor, &mi)) { return; }
+    const RECT &work      = mi.rcWork;      // excludes a normal (non-auto-hide) taskbar
+    const RECT &monitorRc = mi.rcMonitor;
+
+    // WM_NCCALCSIZE above does NOT return 0 when maximized, so DefWindowProc still subtracts the
+    // maximized non-client frame from the client area. If ptMaxSize were exactly the work area, the
+    // visible client would end up shorter/narrower by that frame. Grow ptMaxSize by the frame so the
+    // client fills the work area, and shift ptMaxPosition by the same amount to keep it aligned - the
+    // off-screen overhang is clipped to the monitor by Windows, matching QDTTopbar::OnFullScreen.
+    RECT frame;
+    get_window_frame_for_dpi(hWnd, GetWindowLongPtr(hWnd, GWL_STYLE), frame);
+
+    mmi->ptMaxPosition.x = (work.left - monitorRc.left) + frame.left;
+    mmi->ptMaxPosition.y = (work.top - monitorRc.top) + frame.top;
+    mmi->ptMaxSize.x     = (work.right - work.left) + (frame.right - frame.left);
+    mmi->ptMaxSize.y     = (work.bottom - work.top) + (frame.bottom - frame.top);
+}
+
+/**
+ * \brief Log the system messages that can change the window DPI or layout
+ *
+ * These come rarely (lock, sleep, monitor plug, scale change), so each one is logged.
+ * They give the timeline for layout that breaks after the screen is locked.
+ */
+void MainFrame::log_display_message(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam)
+{
+    switch (nMsg) {
+    case WM_DPICHANGED: {
+        const RECT *rc = reinterpret_cast<const RECT *>(lParam);
+        // Windows already reports the new DPI for the window here; the old one is in the "DPI changed" log.
+        BOOST_LOG_TRIVIAL(info) << "WM_DPICHANGED window_dpi=" << GetDPI().y << " new_dpi=" << HIWORD(wParam)
+                                << " suggested=" << rc->left << "," << rc->top << " " << rc->right - rc->left << "x" << rc->bottom - rc->top
+                                << " client=" << GetClientSize().x << "x" << GetClientSize().y;
+        break;
+    }
+    case WM_DISPLAYCHANGE:
+        BOOST_LOG_TRIVIAL(info) << "WM_DISPLAYCHANGE " << LOWORD(lParam) << "x" << HIWORD(lParam) << " bpp=" << wParam
+                                << " window_dpi=" << GetDPI().y << " monitors=" << ::GetSystemMetrics(SM_CMONITORS);
+        break;
+    case WM_SETTINGCHANGE:
+        BOOST_LOG_TRIVIAL(info) << "WM_SETTINGCHANGE action=" << wParam;
+        break;
+    case WM_WTSSESSION_CHANGE: {
+        const char *name = "other";
+        switch (wParam) {
+        case WTS_SESSION_LOCK: name = "lock"; break;
+        case WTS_SESSION_UNLOCK: name = "unlock"; break;
+        case WTS_CONSOLE_CONNECT: name = "console_connect"; break;
+        case WTS_CONSOLE_DISCONNECT: name = "console_disconnect"; break;
+        case WTS_REMOTE_CONNECT: name = "remote_connect"; break;
+        case WTS_REMOTE_DISCONNECT: name = "remote_disconnect"; break;
+        }
+        BOOST_LOG_TRIVIAL(info) << "WM_WTSSESSION_CHANGE " << name << " code=" << wParam << " window_dpi=" << GetDPI().y;
+        break;
+    }
+    case WM_POWERBROADCAST:
+        // PBT_POWERSETTINGCHANGE repeats often and is not useful here.
+        if (wParam != PBT_POWERSETTINGCHANGE)
+            BOOST_LOG_TRIVIAL(info) << "WM_POWERBROADCAST event=" << wParam << " (4=suspend 7=resume 18=auto resume)";
+        break;
+    }
+}
+
 WXLRESULT MainFrame::MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam)
 {
     /* When we have a custom titlebar in the window, we don't need the non-client area of a normal window
@@ -886,6 +1038,8 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam
      * size of non-client area of a window and set the return value to 0. Also we have to tell the
      * application to not paint this area on activate and deactivation events so we also handle
      * "WM_NCACTIVATE" message. */
+    log_display_message(nMsg, wParam, lParam);
+
     switch (nMsg) {
     case WM_NCACTIVATE: {
         /* Returning 0 from this message disable the window from receiving activate events which is not
@@ -908,8 +1062,7 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam
             GetWindowPlacement(hWnd, &wPos);
             if (wPos.showCmd != SW_SHOWMAXIMIZED) {
                 RECT borderThickness;
-                SetRectEmpty(&borderThickness);
-                AdjustWindowRectEx(&borderThickness, GetWindowLongPtr(hWnd, GWL_STYLE) & ~WS_CAPTION, FALSE, NULL);
+                get_window_frame_for_dpi(hWnd, GetWindowLongPtr(hWnd, GWL_STYLE) & ~WS_CAPTION, borderThickness);
                 borderThickness.left *= -1;
                 borderThickness.top *= -1;
                 NCCALCSIZE_PARAMS *sz = reinterpret_cast<NCCALCSIZE_PARAMS *>(lParam);
@@ -927,16 +1080,21 @@ WXLRESULT MainFrame::MSWWindowProc(WXUINT nMsg, WXWPARAM wParam, WXLPARAM lParam
             HWND hWnd = GetHandle();
             auto mmi = (MINMAXINFO *) lParam;
             HandleGetMinMaxInfo(mmi);
+            ClampMaxToWorkArea(hWnd, mmi);
             AdjustWorkingAreaForAutoHide(hWnd, mmi);
             return 0;
         }
         break;
     }
     case WM_ENTERSIZEMOVE:
+        if (should_block_window_resize_for_assembly(m_plater))
+            return 0;
         m_is_in_move_or_resize = true;
         break;
     case WM_EXITSIZEMOVE:
         m_is_in_move_or_resize = false;
+        if (should_block_window_resize_for_assembly(m_plater))
+            return 0;
         Refresh();
         Layout();
         wxQueueEvent(wxGetApp().plater(), new SimpleEvent(EVT_NOTICE_CHILDE_SIZE_CHANGED));
@@ -951,6 +1109,20 @@ void  MainFrame::show_log_window()
 {
     m_log_window = new wxLogWindow(this, _L("Logging"), true, false);
     m_log_window->Show();
+}
+
+DiffPresetDialog &MainFrame::diff_dialog()
+{
+    if (!m_diff_dialog)
+        m_diff_dialog = std::make_unique<DiffPresetDialog>(this);
+    return *m_diff_dialog;
+}
+
+PrintHostQueueDialog *MainFrame::printhost_queue_dlg()
+{
+    if (!m_printhost_queue_dlg)
+        m_printhost_queue_dlg = new PrintHostQueueDialog(this);
+    return m_printhost_queue_dlg;
 }
 
 //QDS GUI refactor: remove unused layout new/dlg
@@ -1036,7 +1208,10 @@ void MainFrame::update_layout()
             //y
             //else if (evt.GetId() == tpCalibration) {
             //    m_calibration->update_all();
-            //}
+            else if (evt.GetId() == tpPreview && !wxGetApp().check_slice_version_policy()) {
+                if (wxWindow *cur = m_tabpanel->GetCurrentPage()) cur->SetFocus();
+                return;
+            }
             evt.Skip();
         });
 
@@ -1085,14 +1260,32 @@ void MainFrame::update_layout()
 // Called when closing the application and when switching the application language.
 void MainFrame::shutdown()
 {
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "MainFrame::shutdown enter";
-    // QDS: backup
-    Slic3r::set_backup_callback(nullptr);
+    BOOST_LOG_TRIVIAL(info) << "enter";
+
+    // The rich parameter tooltip is a wxPopupTransientWindow parented to this frame. Both teardown
+    // paths funnel through here (app close, and the language-switch GUI rebuild via recreate_GUI),
+    // so destroy it and null its singleton before the frame goes away ‚Äî otherwise the dangling
+    // s_self is a use-after-free on the next hover. Reset also rebuilds the store in the new
+    // language after a switch.
+    ParamTooltip::Shutdown();
+
+#ifdef __APPLE__
+    if (m_sync_dialog_pending_activate) {
+        wxGetApp().Unbind(wxEVT_ACTIVATE_APP, &MainFrame::on_activate_app_show_sync_dialog, this);
+        m_sync_dialog_pending_activate = false;
+    }
+#endif // __APPLE__
+
+    // QDS: backup -- quiesce the worker before this frame is destroyed. Stops the periodic
+    // timer, drops the UI callback and any queued Backup UI posts so the backup thread cannot
+    // invoke a callback (wxPostEvent / export_3mf) against this MainFrame after it goes away.
+    Slic3r::stop_backup();
 #ifdef _WIN32
 	if (m_hDeviceNotify) {
 		::UnregisterDeviceNotification(HDEVNOTIFY(m_hDeviceNotify));
 		m_hDeviceNotify = nullptr;
 	}
+    ::WTSUnRegisterSessionNotification((HWND)GetHandle());    
  	if (m_ulSHChangeNotifyRegister) {
         SHChangeNotifyDeregister(m_ulSHChangeNotifyRegister);
         m_ulSHChangeNotifyRegister = 0;
@@ -1100,6 +1293,12 @@ void MainFrame::shutdown()
 #endif // _WIN32
 
     if (m_plater != nullptr) {
+        // Footprint for crashes in the deferred canvas and gizmo teardown that follows.
+        if (GLCanvas3D *canvas = m_plater->get_view3D_canvas3D())
+            BOOST_LOG_TRIVIAL(info) << KV(log_key::gizmo, GLGizmosManager::convert_gizmo_type_to_string(
+                                             canvas->get_gizmos_manager().get_current_type()))
+                                    << "tear down canvases";
+
         m_plater->get_ui_job_worker().cancel_all();
         m_plater->stop_jobs();
 
@@ -1154,7 +1353,7 @@ void MainFrame::shutdown()
     // QDS: why clear ?
     //wxGetApp().plater_ = nullptr;
 
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "MainFrame::shutdown exit";
+    BOOST_LOG_TRIVIAL(info) << "exit";
 }
 
 void MainFrame::update_filament_tab_ui()
@@ -1166,7 +1365,29 @@ void MainFrame::update_filament_tab_ui()
 
 void MainFrame::update_title()
 {
-    return;
+    if (!m_plater)
+        return;
+    // Prepend "* " while the project has unsaved changes (#9987), on top of the project name
+    // that is already shown: in the custom topbar on Windows, and in the native window title
+    // on macOS/Linux (both set by Plater::priv::set_project_name).
+    const wxString name  = m_plater->get_project_name();
+    const wxString title = (m_plater->is_project_dirty() && !name.IsEmpty()) ? ("* " + name) : name;
+    if (title == m_title_cache)
+        return;
+    m_title_cache = title;
+#ifdef __WINDOWS__
+    if (m_topbar)
+        m_topbar->SetTitle(title);
+    // Also reflect the "*" in the window/taskbar title, which set_project_name builds
+    // as "<name> - QIDIStudio".
+    SetTitle(title + " - QIDIStudio");
+#else
+    SetTitle(title);
+#ifdef __APPLE__
+    if (!title.IsEmpty())
+        update_title_colour_after_set_title();
+#endif
+#endif
 }
 
 void MainFrame::show_calibration_button(bool show, bool is_QDT)
@@ -1254,15 +1475,18 @@ void MainFrame::init_tabpanel()
     // wxNB_NOPAGETHEME: Disable Windows Vista theme for the Notebook background. The theme performance is terrible on Windows 10
     // with multiple high resolution displays connected.
    // QDS
-    wxBoxSizer* side_tools = create_side_tools();
-    m_tabpanel = new Notebook(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, side_tools, wxNB_TOP | wxTAB_TRAVERSAL | wxNB_NOPAGETHEME);
-    m_tabpanel->SetBackgroundColour(*wxWHITE);
+    {
+        PERF_TRACE("startup.mainframe.notebook");
+        wxBoxSizer* side_tools = create_side_tools();
+        m_tabpanel = new Notebook(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, side_tools, wxNB_TOP | wxTAB_TRAVERSAL | wxNB_NOPAGETHEME);
+        m_tabpanel->SetBackgroundColour(*wxWHITE);
 
 #ifndef __WXOSX__ // Don't call SetFont under OSX to avoid name cutting in ObjectList
-    m_tabpanel->SetFont(Slic3r::GUI::wxGetApp().normal_font());
+        m_tabpanel->SetFont(Slic3r::GUI::wxGetApp().normal_font());
 #endif
-    m_tabpanel->Hide();
-    m_settings_dialog.set_tabpanel(m_tabpanel);
+        m_tabpanel->Hide();
+        m_settings_dialog.set_tabpanel(m_tabpanel);
+    }
 
     m_tabpanel->Bind(wxEVT_NOTEBOOK_PAGE_CHANGING, [this](wxBookCtrlEvent& e) {
         int old_sel = e.GetOldSelection();
@@ -1272,15 +1496,15 @@ void MainFrame::init_tabpanel()
         //    SupportRecommendDialog* dialog = new SupportRecommendDialog(nullptr, _L("Notice"));;
 
         //    wxArrayString params;
-        //    params.Add(wxString::FromUTF8("÷ß≥≈∂¿¡¢≤„∏ﬂ£∫πÿ±’"));
-        //    params.Add(wxString::FromUTF8("÷ß≥≈∂¿¡¢≤„∏ﬂ£∫πÿ±’"));
-        //    params.Add(wxString::FromUTF8("÷ß≥≈∂¿¡¢≤„∏ﬂ£∫πÿ±’"));
-        //    params.Add(wxString::FromUTF8("÷ß≥≈∂¿¡¢≤„∏ﬂ£∫πÿ±’"));
-        //    params.Add(wxString::FromUTF8("÷ß≥≈∂¿¡¢≤„∏ﬂ£∫πÿ±’"));
-        //    params.Add(wxString::FromUTF8("÷ß≥≈∂¿¡¢≤„∏ﬂ£∫πÿ±’"));
-        //    params.Add(wxString::FromUTF8("÷ß≥≈∂¿¡¢≤„∏ﬂ£∫πÿ±’"));
-        //    params.Add(wxString::FromUTF8("÷ß≥≈∂¿¡¢≤„∏ﬂ£∫πÿ±’"));
-        //    params.Add(wxString::FromUTF8("÷ß≥≈∂¿¡¢≤„∏ﬂ£∫πÿ±’"));
+        //    params.Add(wxString::FromUTF8("ÊîØÊíëÁã¨Á´ãÂ±ÇÈ´òÔºöÂÖ≥Èó≠"));
+        //    params.Add(wxString::FromUTF8("ÊîØÊíëÁã¨Á´ãÂ±ÇÈ´òÔºöÂÖ≥Èó≠"));
+        //    params.Add(wxString::FromUTF8("ÊîØÊíëÁã¨Á´ãÂ±ÇÈ´òÔºöÂÖ≥Èó≠"));
+        //    params.Add(wxString::FromUTF8("ÊîØÊíëÁã¨Á´ãÂ±ÇÈ´òÔºöÂÖ≥Èó≠"));
+        //    params.Add(wxString::FromUTF8("ÊîØÊíëÁã¨Á´ãÂ±ÇÈ´òÔºöÂÖ≥Èó≠"));
+        //    params.Add(wxString::FromUTF8("ÊîØÊíëÁã¨Á´ãÂ±ÇÈ´òÔºöÂÖ≥Èó≠"));
+        //    params.Add(wxString::FromUTF8("ÊîØÊíëÁã¨Á´ãÂ±ÇÈ´òÔºöÂÖ≥Èó≠"));
+        //    params.Add(wxString::FromUTF8("ÊîØÊíëÁã¨Á´ãÂ±ÇÈ´òÔºöÂÖ≥Èó≠"));
+        //    params.Add(wxString::FromUTF8("ÊîØÊíëÁã¨Á´ãÂ±ÇÈ´òÔºöÂÖ≥Èó≠"));
 
         //    std::vector<wxString> objects;
         //    for (int i = 0; i < 10; i++) {
@@ -1308,20 +1532,10 @@ void MainFrame::init_tabpanel()
             new_sel != old_sel &&
             m_project != nullptr &&
             m_tabpanel->GetPage((size_t)old_sel) == m_project &&
-            m_project->is_editing_page()) {
-            MessageDialog dlg(this,
-                              _L("The current page has unsaved changes. You can continue editing or choose to save/discard before leaving."),
-                              _L("Save"),
-                              wxYES_NO | wxCANCEL |wxCENTRE);
-            int ret = dlg.ShowModal();
-            if (ret == wxID_YES) {
-                m_project->save_project();
-            } else {
-                e.Veto();
-                return;
-            }
+            !confirm_project_page_can_leave([this, new_sel] { m_tabpanel->SetSelection(new_sel); })) {
+            e.Veto();
+            return;
         }
-
         if (wxGetApp().preset_bundle &&
             wxGetApp().preset_bundle->printers.get_edited_preset().is_qdt_vendor_preset(wxGetApp().preset_bundle) &&
             new_sel == tpMonitor) {
@@ -1383,6 +1597,10 @@ void MainFrame::init_tabpanel()
 #else
     m_tabpanel->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this](wxBookCtrlEvent& e) {
 #endif
+        if (e.GetEventObject() != m_tabpanel){
+            return;// The event maybe from child TabPanel
+        }
+
         //QDS
         wxWindow* panel = m_tabpanel->GetCurrentPage();
         int sel = m_tabpanel->GetSelection();
@@ -1405,6 +1623,7 @@ void MainFrame::init_tabpanel()
             NetworkAgent* agent = GUI::wxGetApp().getAgent();
             if (agent)
                 agent->track_update_property("select_device_page", std::to_string(++select_device_page_count));
+            m_monitor->on_activate();
         }
         else if (panel == m_web_device) {
 #if defined(__WXOSX__)
@@ -1427,7 +1646,6 @@ void MainFrame::init_tabpanel()
         if (m_web_device && panel != m_web_device)
             m_web_device->Suspend();
 #endif
-        
 #ifndef __APPLE__
         if (sel == tp3DEditor) {
             m_topbar->EnableUndoRedoItems();
@@ -1465,32 +1683,55 @@ void MainFrame::init_tabpanel()
     });
 
     if (wxGetApp().is_editor()) {
-        m_webview         = new WebViewPanel(m_tabpanel);
-        Bind(EVT_LOAD_URL, [this](wxCommandEvent &evt) {
-            wxString url = evt.GetString();
-            select_tab(MainFrame::tpHome);
-            m_webview->load_url(url);
-        });
-        m_tabpanel->AddPage(m_webview, "", "tab_home_active", "tab_home_active", false);
-        m_param_panel = new ParamsPanel(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBK_LEFT | wxTAB_TRAVERSAL);
+        {
+            PERF_TRACE("startup.mainframe.webview_home");
+            m_webview = new WebViewPanel(m_tabpanel);
+            Bind(EVT_LOAD_URL, [this](wxCommandEvent &evt) {
+                wxString url = evt.GetString();
+                select_tab(MainFrame::tpHome);
+                m_webview->load_url(url);
+            });
+            m_tabpanel->AddPage(m_webview, "", "tab_home_active", "tab_home_active", false);
+            m_tabpanel->SetPageToolTip(tpHome, _L("Home"));
+        }
+        {
+            PERF_TRACE("startup.mainframe.params_panel");
+            m_param_panel = new ParamsPanel(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBK_LEFT | wxTAB_TRAVERSAL);
+        }
     }
 
-    m_plater = new Plater(this, this);
-    m_plater->SetBackgroundColour(*wxWHITE);
-    m_plater->Hide();
+    {
+        PERF_TRACE("startup.mainframe.plater");
+        m_plater = new Plater(this, this);
+        m_plater->SetBackgroundColour(*wxWHITE);
+        m_plater->Hide();
 
-    wxGetApp().plater_ = m_plater;
+        wxGetApp().plater_ = m_plater;
+    }
 
-    create_preset_tabs();
+    {
+        PERF_TRACE("startup.mainframe.preset_tabs");
+        create_preset_tabs();
+    }
 
     //QDS add pages
-    // y5
-    // m_monitor = new MonitorPanel(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize);
-    // m_monitor->SetBackgroundColour(*wxWHITE);
-    // y3
-    // m_tabpanel->AddPage(m_monitor, _L("Device"), std::string("tab_monitor_active"), std::string("tab_monitor_active"), false);
-    // y5
-    // m_monitor->Show(false);
+    // y85
+    // {
+    //     PERF_TRACE("startup.mainframe.monitor");
+    //     m_monitor = new MonitorPanel(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize);
+    //     m_monitor->SetBackgroundColour(*wxWHITE);
+    //     m_tabpanel->AddPage(m_monitor, _L("Device"), std::string("tab_monitor_active"), std::string("tab_monitor_active"), false);
+    // };
+    // {
+    //     PERF_TRACE("startup.mainframe.printer_view");
+    //     m_printer_view = new PrinterWebView(m_tabpanel);
+    //     Bind(EVT_LOAD_PRINTER_URL, [this](wxCommandEvent &evt) {
+    //         wxString url = evt.GetString();
+    //         //select_tab(MainFrame::tpMonitor);
+    //         m_printer_view->load_url(url);
+    //     });
+    //     m_printer_view->Hide();
+    // }
 
     //y76
     wxGetApp().qdsdevmanager = new QDSDeviceManager();
@@ -1511,6 +1752,7 @@ void MainFrame::init_tabpanel()
     // y96 Hide multi_machine
     /*
     if (wxGetApp().is_enable_multi_machine()) {
+        PERF_TRACE("startup.mainframe.multi_machine");
         m_multi_machine = new MultiMachinePage(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize);
         m_multi_machine->SetBackgroundColour(*wxWHITE);
         // TODO: change the bitmap
@@ -1518,32 +1760,41 @@ void MainFrame::init_tabpanel()
     }
     */
 
-    m_project = new ProjectPanel(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize);
-    m_project->SetBackgroundColour(*wxWHITE);
-    m_tabpanel->AddPage(m_project, _L("Project"), std::string("tab_auxiliary_avtice"), std::string("tab_auxiliary_avtice"), false);
+    {
+        PERF_TRACE("startup.mainframe.project_panel");
+        m_project = new ProjectPanel(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize);
+        m_project->SetBackgroundColour(*wxWHITE);
+        m_tabpanel->AddPage(m_project, _L("Project"), std::string("tab_auxiliary_avtice"), std::string("tab_auxiliary_avtice"), false);
+    }
 
     // y5
     //w29
      m_calibration = new CalibrationPanel(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize);
      m_calibration->SetBackgroundColour(*wxWHITE);
      m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"), std::string("tab_calibration_active"), false);
+    // {
+    //     PERF_TRACE("startup.mainframe.calibration_panel");
+    //     m_calibration = new CalibrationPanel(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize);
+    //     m_calibration->SetBackgroundColour(*wxWHITE);
+    //     m_tabpanel->AddPage(m_calibration, _L("Calibration"), std::string("tab_calibration_active"), std::string("tab_calibration_active"), false);
+    // }
 
      //y81
     // if (!wxGetApp().is_fila_manager_disabled()) {
+        // PERF_TRACE("startup.mainframe.filament_manager_page");    
     //     m_web_device = new DeviceWebPage(m_tabpanel);
     //     m_tabpanel->AddPage(m_web_device, _L("Filament Manager"), std::string("tab_filament_active"), std::string("tab_filament_active"), false);
     // }
 
+    //y86
      m_filament = new FilamentPanel(m_tabpanel, wxID_ANY, wxDefaultPosition, wxDefaultSize);
      m_filament->SetBackgroundColour(*wxWHITE);
      m_tabpanel->AddPage(m_filament, _L("Filament"), std::string("model_weight"), std::string("model_weight"), false);
 
     if (m_plater) {
-        // load initial config
+        // Skip sync on_config_change here: GUI_App suspends it across MainFrame
+        // + load_current_presets and applies full_config once before Show().
         auto full_config = wxGetApp().preset_bundle->full_config();
-        m_plater->on_config_change(full_config);
-
-        // Show a correct number of filament fields.
         // nozzle_diameter is undefined when SLA printer is selected
         // QDS
         if (full_config.has("filament_colour")) {
@@ -1713,6 +1964,59 @@ bool MainFrame::is_active_and_shown_tab(wxPanel* panel)
     if (m_tabpanel->GetCurrentPage() != panel)
         return false;
     return true;
+}
+
+bool MainFrame::confirm_project_page_can_leave(std::function<void()> retry)
+{
+    if (m_project == nullptr || !m_project->is_editing_page())
+        return true;
+
+    const bool dirty_known = m_project_leave_checked;
+    m_project_leave_checked = false;
+    bool page_dirty = m_project_leave_dirty;
+
+    if (!dirty_known) {
+        // Whether anything actually changed is only known inside the page, and the
+        // answer arrives as a separate message, so hold the action back and replay
+        // it from the callback.
+        const long long now = wxGetUTCTimeMillis().GetValue();
+        if (m_project_leave_query_ms == 0 || now - m_project_leave_query_ms < 1500) {
+            m_project_leave_query_ms = now;
+            m_project->query_unsaved_changes([this, retry](bool dirty) {
+                m_project_leave_checked  = true;
+                m_project_leave_dirty    = dirty;
+                m_project_leave_query_ms = 0;
+                CallAfter(retry);
+            });
+            return false;
+        }
+        // The page never answered. Prompt rather than risk discarding edits.
+        m_project_leave_query_ms = 0;
+        page_dirty = true;
+    }
+
+    if (!page_dirty)
+        return true;
+
+    MessageDialog dlg(this,
+                      _L("The current page has unsaved changes. You can continue editing or choose to save/discard before leaving."),
+                      _L("Save"),
+                      wxYES_NO | wxCANCEL | wxYES_DEFAULT | wxCENTRE);
+    dlg.SetButtonLabel(wxID_YES, _L("Save"));
+    dlg.SetButtonLabel(wxID_NO, _L("Discard"));
+    dlg.SetButtonLabel(wxID_CANCEL, _L("Stay on this page"));
+    const int ret = dlg.ShowModal();
+    if (ret == wxID_YES) {
+        m_project->save_project([this, retry] {
+            m_project_leave_checked  = true;
+            m_project_leave_dirty    = false;
+            CallAfter(retry);
+        });
+        return false;
+    }
+
+    // wxID_NO drops the edits and lets the action through; cancel stays on the page.
+    return ret == wxID_NO;
 }
 
 bool MainFrame::can_start_new_project() const
@@ -1910,11 +2214,9 @@ bool MainFrame::can_toggle_camera_fullscreen() const
 
 void MainFrame::toggle_camera_fullscreen()
 {
-#if 0
     StatusPanel *status_panel = m_monitor ? m_monitor->get_status_panel() : nullptr;
     if (!status_panel || !can_toggle_camera_fullscreen()) return;
     status_panel->toggle_camera_fullscreen();
-#endif
 }
 
 bool MainFrame::can_clone() const {
@@ -1945,7 +2247,7 @@ bool MainFrame::can_reslice() const
 {
     return (m_plater != nullptr) && !m_plater->model().objects.empty();
 }
-//B
+
 wxBoxSizer* MainFrame::create_side_tools()
 {
     enable_multi_machine = wxGetApp().is_enable_multi_machine();
@@ -1956,7 +2258,7 @@ wxBoxSizer* MainFrame::create_side_tools()
     // /*helio*/
     // split_line_icon = new wxStaticBitmap(this, wxID_ANY, create_scaled_bitmap("topbar_line", this, 22), wxDefaultPosition, wxSize(FromDIP(3), FromDIP(22)), 0);
     // expand_program_holder = new ExpandButtonHolder(this);
-    // expand_program_holder->addExpandButton(expand_helio_id, "helio_icon");
+    // expand_program_holder->addExpandButton(expand_helio_id, "helio_icon_topbar");
     // expand_program_holder->addExpandButton(expand_program_id, "expand_program");
     // expand_program_holder->Bind(wxEXPAND_LEFT_DOWN, [=](const wxCommandEvent& e) {
 
@@ -2016,12 +2318,11 @@ wxBoxSizer* MainFrame::create_side_tools()
     // sizer->Add(expand_program_holder, 0, wxALIGN_CENTER, 0);
     // sizer->Add(FromDIP(4), 0, 0, 0, 0);
     // sizer->Add(split_line_icon, 0, wxALIGN_CENTER, 0);
-    sizer->Add(FromDIP(10), 0, 0, 0, 0);
+    sizer->Add(FromDIP(6), 0, 0, 0, 0);
     sizer->Add(slice_panel);
-    sizer->Add(FromDIP(15), 0, 0, 0, 0);
+    sizer->Add(FromDIP(8), 0, 0, 0, 0);
     sizer->Add(print_panel);
     sizer->Add(FromDIP(4), 0, 0, 0, 0);
-    sizer->Add(FromDIP(19), 0, 0, 0, 0);
 
     sizer->Layout();
 
@@ -2039,7 +2340,7 @@ wxBoxSizer* MainFrame::create_side_tools()
         auto curr_plate = this->m_plater->get_partplate_list().get_curr_plate();
         m_filament_group_popup->SetPosition(pos);
         m_filament_group_popup->tryPopup(m_plater, curr_plate, m_slice_select == eSliceAll);
-        };
+    };
 
 #ifndef __linux__
 // in linux plateform, the pop up will taker over the mouse event and make the slice button cannot handle click event
@@ -2063,8 +2364,9 @@ wxBoxSizer* MainFrame::create_side_tools()
         });
 #endif
 
-    m_slice_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent& event)
-        {
+    m_slice_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent &event) {
+            if (!wxGetApp().check_slice_version_policy()) return;
+
             if (m_plater->is_background_process_update_scheduled())
                 m_plater->update(false, true);
 
@@ -2160,7 +2462,8 @@ wxBoxSizer* MainFrame::create_side_tools()
             //this->m_plater->select_view_3D("Preview");
             if (m_print_select == ePrintAll || m_print_select == ePrintPlate || m_print_select == ePrintMultiMachine)
             {
-                m_plater->apply_background_progress();
+                if (!m_plater->only_gcode_mode())
+                    m_plater->apply_background_progress();
                 // check valid of print
                 m_print_enable = get_enable_print_status();
                 m_print_btn->Enable(m_print_enable);
@@ -2192,6 +2495,8 @@ wxBoxSizer* MainFrame::create_side_tools()
                 wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SEND_TO_PRINTER_ALL));
             else if (m_print_select == eSendMultiApp)
                 wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SEND_MULTI_APP));
+            else if (m_print_select == eSendMultiAppAll)
+                wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_SEND_MULTI_APP_ALL));
             // y16
             else if (m_print_select == ePrintMultiMachine)
                  wxPostEvent(m_plater, SimpleEvent(EVT_GLTOOLBAR_PRINT_MULTI_MACHINE));
@@ -2213,6 +2518,8 @@ wxBoxSizer* MainFrame::create_side_tools()
                 m_slice_select = eSliceAll;
                 m_slice_enable = get_enable_slice_status();
                 m_slice_btn->Enable(m_slice_enable);
+                update_helio_button_state();
+
                 this->Layout();
                 if(m_slice_option_pop_up)
                     m_slice_option_pop_up->Dismiss();
@@ -2224,6 +2531,8 @@ wxBoxSizer* MainFrame::create_side_tools()
                 m_slice_select = eSlicePlate;
                 m_slice_enable = get_enable_slice_status();
                 m_slice_btn->Enable(m_slice_enable);
+                update_helio_button_state();
+
                 this->Layout();
                 if(m_slice_option_pop_up)
                     m_slice_option_pop_up->Dismiss();
@@ -2281,25 +2590,34 @@ wxBoxSizer* MainFrame::create_side_tools()
                 p->append_button(send_to_printer_btn);
                 p->append_button(export_sliced_file_btn);
 
-                //y84
-                // if (enable_multi_machine) {
-                //     SideButton* print_multi_machine_btn = new SideButton(p, _L("Send to Multi-device"), "");
-                //     print_multi_machine_btn->SetCornerRadius(0);
-                //     print_multi_machine_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
-                //         m_print_btn->SetLabel(_L("Send to Multi-device"));
-                //         m_print_select = ePrintMultiMachine;
-                //         m_print_enable = get_enable_print_status();
-                //         m_print_btn->Enable(m_print_enable);
-                //         this->Layout();
-                //         p->Dismiss();
-                //         });
-                //     p->append_button(print_multi_machine_btn);
-                // }
+                if (enable_multi_machine) {
+                    SideButton* print_multi_machine_btn = new SideButton(p, _L("Send to Multi-device"), "");
+                    print_multi_machine_btn->SetCornerRadius(0);
+                    print_multi_machine_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
+                        m_print_btn->SetLabel(_L("Send to Multi-device"));
+                        m_print_select = ePrintMultiMachine;
+                        m_print_enable = get_enable_print_status();
+                        m_print_btn->Enable(m_print_enable);
+                        this->Layout();
+                        p->Dismiss();
+                        });
+                    p->append_button(print_multi_machine_btn);
+                }
             }
             else {
                 //QIDI Studio Buttons
                 SideButton* print_plate_btn = new SideButton(p, _L("Print plate"), "");
                 print_plate_btn->SetCornerRadius(0);
+
+                SideButton* send_to_printer_btn = new SideButton(p, _L("Send"), "");
+                send_to_printer_btn->SetCornerRadius(0);
+
+                SideButton* export_sliced_file_btn = new SideButton(p, _L("Export plate sliced file"), "");
+                export_sliced_file_btn->SetCornerRadius(0);
+
+                SideButton* export_all_sliced_file_btn = new SideButton(p, _L("Export all sliced file"), "");
+                export_all_sliced_file_btn->SetCornerRadius(0);
+
                 print_plate_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
                     m_print_btn->SetLabel(_L("Print plate"));
                     m_print_select = ePrintPlate;
@@ -2307,7 +2625,7 @@ wxBoxSizer* MainFrame::create_side_tools()
                     m_print_btn->Enable(m_print_enable);
                     this->Layout();
                     p->Dismiss();
-                });
+                    });
 
                 SideButton* print_all_btn = new SideButton(p, _L("Print all"), "");
                 print_all_btn->SetCornerRadius(0);
@@ -2318,10 +2636,8 @@ wxBoxSizer* MainFrame::create_side_tools()
                     m_print_btn->Enable(m_print_enable);
                     this->Layout();
                     p->Dismiss();
-                });
+                    });
 
-                SideButton* send_to_printer_btn = new SideButton(p, _L("Send"), "");
-                send_to_printer_btn->SetCornerRadius(0);
                 send_to_printer_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
                     m_print_btn->SetLabel(_L("Send"));
                     m_print_select = eSendToPrinter;
@@ -2329,7 +2645,7 @@ wxBoxSizer* MainFrame::create_side_tools()
                     m_print_btn->Enable(m_print_enable);
                     this->Layout();
                     p->Dismiss();
-                });
+                    });
 
                 SideButton* send_to_printer_all_btn = new SideButton(p, _L("Send all"), "");
                 send_to_printer_all_btn->SetCornerRadius(0);
@@ -2340,10 +2656,8 @@ wxBoxSizer* MainFrame::create_side_tools()
                     m_print_btn->Enable(m_print_enable);
                     this->Layout();
                     p->Dismiss();
-                });
+                    });
 
-                SideButton* export_sliced_file_btn = new SideButton(p, _L("Export plate sliced file"), "");
-                export_sliced_file_btn->SetCornerRadius(0);
                 export_sliced_file_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
                     m_print_btn->SetLabel(_L("Export plate sliced file"));
                     m_print_select = eExportSlicedFile;
@@ -2351,10 +2665,8 @@ wxBoxSizer* MainFrame::create_side_tools()
                     m_print_btn->Enable(m_print_enable);
                     this->Layout();
                     p->Dismiss();
-                });
+                    });
 
-                SideButton* export_all_sliced_file_btn = new SideButton(p, _L("Export all sliced file"), "");
-                export_all_sliced_file_btn->SetCornerRadius(0);
                 export_all_sliced_file_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
                     m_print_btn->SetLabel(_L("Export all sliced file"));
                     m_print_select = eExportAllSlicedFile;
@@ -2371,6 +2683,7 @@ wxBoxSizer* MainFrame::create_side_tools()
                 p->append_button(export_sliced_file_btn);
                 p->append_button(export_all_sliced_file_btn);
 
+
                 if (check_qdt_farm_client_installed()) {
                     SideButton *send_to_multi_app_btn = new SideButton(p, _L("Send to QIDI Farm Manager Client"), "");
                     send_to_multi_app_btn->SetCornerRadius(0);
@@ -2384,23 +2697,37 @@ wxBoxSizer* MainFrame::create_side_tools()
                         this->Layout();
                         p->Dismiss();
                     });
+
+                    if (check_qdt_farm_client_support_send_all()) {
+                        SideButton *send_all_to_multi_app_btn = new SideButton(p, _L("Send all to QIDI Farm Manager Client"), "");
+                        send_all_to_multi_app_btn->SetCornerRadius(0);
+                        p->append_button(send_all_to_multi_app_btn);
+
+                        send_all_to_multi_app_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent &) {
+                            m_print_btn->SetLabel(_L("Send all to BFMC"));
+                            m_print_select = eSendMultiAppAll;
+                            m_print_enable = get_enable_print_status();
+                            m_print_btn->Enable(m_print_enable);
+                            this->Layout();
+                            p->Dismiss();
+                        });
+                    }
                 }
 
 
-                //y84
-                // if (enable_multi_machine) {
-                //     SideButton* print_multi_machine_btn = new SideButton(p, _L("Send to Multi-device"), "");
-                //     print_multi_machine_btn->SetCornerRadius(0);
-                //     print_multi_machine_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
-                //         m_print_btn->SetLabel(_L("Send to Multi-device"));
-                //         m_print_select = ePrintMultiMachine;
-                //         m_print_enable = get_enable_print_status();
-                //         m_print_btn->Enable(m_print_enable);
-                //         this->Layout();
-                //         p->Dismiss();
-                //         });
-                //     p->append_button(print_multi_machine_btn);
-                // }
+                if (enable_multi_machine) {
+                    SideButton* print_multi_machine_btn = new SideButton(p, _L("Send to Multi-device"), "");
+                    print_multi_machine_btn->SetCornerRadius(0);
+                    print_multi_machine_btn->Bind(wxEVT_BUTTON, [this, p](wxCommandEvent&) {
+                        m_print_btn->SetLabel(_L("Send to Multi-device"));
+                        m_print_select = ePrintMultiMachine;
+                        m_print_enable = get_enable_print_status();
+                        m_print_btn->Enable(m_print_enable);
+                        this->Layout();
+                        p->Dismiss();
+                        });
+                    p->append_button(print_multi_machine_btn);
+                }
             }
 
             p->Popup(m_print_btn);
@@ -2415,7 +2742,7 @@ wxBoxSizer* MainFrame::create_side_tools()
     });
     sizer->Add(aux_btn, 0, wxLEFT | wxALIGN_CENTER_VERTICAL, 1 * em / 10);
     */
-    sizer->Add(FromDIP(19), 0, 0, 0, 0);
+    // sizer->Add(FromDIP(19), 0, 0, 0, 0);
 
     return sizer;
 }
@@ -2426,11 +2753,11 @@ bool MainFrame::get_enable_slice_status()
 
     bool on_slicing = m_plater->is_background_process_slicing();
     if (on_slicing) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": on slicing, return false directly!");
+        BOOST_LOG_TRIVIAL(info) << boost::format("on slicing, return false directly!");
         return false;
     }
     else if  (m_plater->only_gcode_mode() || m_plater->using_exported_file()) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": in gcode/exported 3mf mode, return false directly!");
+        BOOST_LOG_TRIVIAL(info) << boost::format("in gcode/exported 3mf mode, return false directly!");
         return false;
     }
 
@@ -2460,12 +2787,18 @@ bool MainFrame::get_enable_slice_status()
         {
             enable = false;
         }
+        // Not applied to eSliceAll: that run walks the plates in order and stops once it reaches a
+        // plate it cannot slice, so the plates before the offending one still get sliced.
+        else if (m_plater->sidebar().has_incompatible_filament(current_plate))
+        {
+            enable = false;
+        }
     }
 
     if (enable && m_plater->sidebar().has_broken_mixed_filament())
         enable = false;
 
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": m_slice_select %1%, enable= %2% ")%m_slice_select %enable;
+    BOOST_LOG_TRIVIAL(info) << boost::format("m_slice_select %1%, enable= %2% ")%m_slice_select %enable;
     return enable;
 }
 
@@ -2478,6 +2811,8 @@ bool MainFrame::get_enable_print_status()
     bool is_all_plates = wxGetApp().plater()->get_preview_canvas3D()->is_all_plates_selected();
     if (m_print_select == ePrintAll)
     {
+        if (m_plater->only_gcode_mode())
+            return true;
         if (!part_plate_list.is_all_slice_results_ready_for_print())
         {
             enable = false;
@@ -2486,6 +2821,8 @@ bool MainFrame::get_enable_print_status()
     // y16
     else if (m_print_select == ePrintPlate)
     {
+       if (m_plater->only_gcode_mode())
+            return true;
        if (!current_plate->is_slice_result_ready_for_print())
        {
            enable = false;
@@ -2500,6 +2837,11 @@ bool MainFrame::get_enable_print_status()
         }
         enable = enable && !is_all_plates;
     }
+    else if (m_print_select == eSendMultiAppAll) {
+        if (!part_plate_list.is_all_slice_results_ready_for_print()) {
+            enable = false;
+        }
+    }    
     else if (m_print_select == eExportGcode)
     {
         if (!current_plate->is_slice_result_valid())
@@ -2535,6 +2877,8 @@ bool MainFrame::get_enable_print_status()
 	}
 	else if (m_print_select == eSendToPrinter)
 	{
+        if (m_plater->only_gcode_mode() || m_plater->using_exported_file())
+            return true;
 		if (!current_plate->is_slice_result_ready_for_print())
 		{
 			enable = false;
@@ -2543,6 +2887,8 @@ bool MainFrame::get_enable_print_status()
 	}
     else if (m_print_select == eSendToPrinterAll)
     {
+        if (m_plater->only_gcode_mode() || m_plater->using_exported_file())
+            return true;
         if (!part_plate_list.is_all_slice_results_ready_for_print())
         {
             enable = false;
@@ -2569,7 +2915,7 @@ bool MainFrame::get_enable_print_status()
         enable = enable && !is_all_plates;
     }
 
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": m_print_select %1%, enable= %2% ")%m_print_select %enable;
+    BOOST_LOG_TRIVIAL(info) << boost::format("m_print_select %1%, enable= %2% ")%m_print_select %enable;
 
     return enable;
 }
@@ -2635,24 +2981,38 @@ void MainFrame::update_slice_print_status(SlicePrintEventType event, bool can_sl
 
     bool old_slice_status = m_slice_btn->IsEnabled();
 
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" m_slice_select %1%: can_slice= %2%, can_print %3%, enable_slice %4%, enable_print %5% ")%m_slice_select % can_slice %can_print %enable_slice %enable_print;
+    BOOST_LOG_TRIVIAL(info) << boost::format("m_slice_select %1%: can_slice= %2%, can_print %3%, enable_slice %4%, enable_print %5% ")%m_slice_select % can_slice %can_print %enable_slice %enable_print;
     m_print_btn->Enable(enable_print);
     m_slice_btn->Enable(enable_slice);
     m_slice_enable = enable_slice;
     m_print_enable = enable_print;
 
     //y73
-    // /*for healio*/
-    // if (expand_program_holder) {
-    //     expand_program_holder->updateExpandButtonBitmap(expand_helio_id, m_print_enable?"helio_icon":"helio_icon_disable");
-    //     expand_program_holder->EnableExpandButton(expand_helio_id, m_print_enable);
-    // }
+    // update_helio_button_state();
 
 
-    if (!old_slice_status && enable_slice)
+    if (!old_slice_status && enable_slice) {
         m_plater->stop_helio_process();
         m_plater->reset_check_status();
+    }
 }
+
+void MainFrame::update_helio_button_state()
+{
+    if (!expand_program_holder)
+        return;
+
+    const PartPlate* current_plate = m_plater != nullptr ? m_plater->get_partplate_list().get_curr_plate() : nullptr;
+    const bool helio_enabled = m_plater != nullptr && !m_plater->only_gcode_mode() &&
+                               !m_plater->using_exported_file() && current_plate != nullptr &&
+                               current_plate->is_slice_result_valid() && current_plate->can_slice() &&
+                               !m_plater->sidebar().has_broken_mixed_filament() &&
+                               !m_plater->is_background_process_slicing();
+    expand_program_holder->updateExpandButtonBitmap(expand_helio_id, helio_enabled ? "helio_icon_topbar" : "helio_icon_topbar_disable");
+    expand_program_holder->EnableExpandButton(expand_helio_id, helio_enabled);
+}
+
+
 
 
 void MainFrame::on_dpi_changed(const wxRect& suggested_rect)
@@ -2772,8 +3132,9 @@ void MainFrame::on_sys_color_changed()
 
     MenuFactory::sys_color_changed(m_menubar);
 
-    // update DiffPresetDialog from here, we're friends
-    diff_dialog.on_sys_color_changed();
+    // Skip if DiffPresetDialog was never opened (lazy creation).
+    if (m_diff_dialog)
+        m_diff_dialog->on_sys_color_changed();
 
     WebView::RecreateAll();
 
@@ -2809,6 +3170,9 @@ static wxMenu* generate_help_menu()
     // Open Config Folder
     append_menu_item(helpMenu, wxID_ANY, _L("Show Configuration Folder"), _L("Show Configuration Folder"),
         [](wxCommandEvent&) { Slic3r::GUI::desktop_open_datadir_folder(); });
+
+    append_menu_item(helpMenu, wxID_ANY, _L("Show Log Folder"), _L("Show Log Folder"),
+        [](wxCommandEvent&) { Slic3r::GUI::desktop_open_log_folder(); });
 
     append_menu_item(helpMenu, wxID_ANY, _L("Show Tip of the Day"), _L("Show Tip of the Day"), [](wxCommandEvent&) {
         wxGetApp().plater()->get_dailytips()->open();
@@ -2898,7 +3262,13 @@ static wxMenu* generate_help_menu()
         dlg->Destroy();
     });
 
+    //y87
+    //  append_menu_item(helpMenu, wxID_ANY, _L("Open Network Test"), _L("Open Network Test"), [](wxCommandEvent&) {
+    //         NetworkTestDialog dlg(wxGetApp().mainframe);
+    //         dlg.ShowModal();
+    //     });
 
+    // About
 #ifndef __APPLE__
     wxString about_title = wxString::Format(_L("&About %s"), SLIC3R_APP_FULL_NAME);
     append_menu_item(helpMenu, wxID_ANY, about_title, about_title,
@@ -3030,7 +3400,7 @@ void MainFrame::init_menubar_as_editor()
         {
             m_recent_projects.AddFileToHistory(from_u8(project));
         }
-        m_recent_projects.LoadThumbnails();
+        m_recent_projects.LoadThumbnailsAsync();
 
         Bind(wxEVT_UPDATE_UI, [this](wxUpdateUIEvent& evt) { evt.Enable(can_open_project() && (m_recent_projects.GetCount() > 0)); }, recent_projects_submenu->GetId());
 
@@ -3056,6 +3426,21 @@ void MainFrame::init_menubar_as_editor()
             [this](){return m_plater != nullptr && can_save_as(); }, this);
 #endif
 
+        append_menu_item(fileMenu, wxID_ANY, _L("Show Project in Folder"), _L("Show current project in folder"),
+            [this](wxCommandEvent&) {
+                if (m_plater) {
+                    const wxString filename = m_plater->get_project_filename(".3mf");
+                    if (!filename.IsEmpty() && wxFileExists(filename))
+                        Slic3r::GUI::desktop_open_any_folder(into_u8(filename));
+                }
+            }, "", nullptr,
+            [this]() {
+                if (m_plater == nullptr)
+                    return false;
+                const wxString filename = m_plater->get_project_filename(".3mf");
+                return !filename.IsEmpty() && wxFileExists(filename);
+            }, this);
+
 
         fileMenu->AppendSeparator();
 
@@ -3069,6 +3454,19 @@ void MainFrame::init_menubar_as_editor()
         append_menu_item(import_menu, wxID_ANY, _L("Import Configs") + dots /*+ "\tCtrl+I"*/, _L("Load configs"),
             [this](wxCommandEvent&) { load_config_file(); }, "menu_import", nullptr,
             [this](){return true; }, this);
+
+        append_menu_item(import_menu, wxID_ANY, _L("Import SVG as color regions") + dots,
+            _L("Build a part for every area enclosed by the SVG's colored outlines"),
+            [this](wxCommandEvent&) {
+                if (m_plater == nullptr)
+                    return;
+                wxFileDialog dialog(this, _L("Choose an SVG file:"), from_u8(wxGetApp().app_config->get_last_dir()),
+                                    wxEmptyString, "SVG files (*.svg)|*.svg;*.SVG", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+                if (dialog.ShowModal() != wxID_OK)
+                    return;
+                wxGetApp().obj_list()->load_svg_color_regions(into_u8(dialog.GetPath()));
+            }, "menu_import", nullptr,
+            [this](){return can_add_models(); }, this);
 
         append_submenu(fileMenu, import_menu, wxID_ANY, _L("Import"), "");
 
@@ -3140,6 +3538,8 @@ void MainFrame::init_menubar_as_editor()
                 dlg.ShowModal();
             },
             "", nullptr);
+
+        fileMenu->AppendSeparator();
 
 #ifndef __APPLE__
         append_menu_item(fileMenu, wxID_EXIT, _L("Quit"), wxString::Format(_L("Quit")),
@@ -3309,7 +3709,7 @@ void MainFrame::init_menubar_as_editor()
 
         // QDS Select All
         append_menu_item(editMenu, wxID_ANY, _L("Select all") + "\t" + ctrl + "A",
-            _L("Selects all objects"), [this, handle_key_event](wxCommandEvent&) { 
+            _L("Selects all objects"), [this, handle_key_event](wxCommandEvent&) {
                 wxKeyEvent e;
                 e.SetEventType(wxEVT_KEY_DOWN);
                 e.SetControlDown(true);
@@ -3320,7 +3720,7 @@ void MainFrame::init_menubar_as_editor()
                 m_plater->select_all(); },
             "", nullptr, [this](){return can_select(); }, this);
         // QDS Deslect All
-        append_menu_item(editMenu, wxID_ANY, _L("Deselect all") + "\tEsc",
+        wxMenuItem *deselect_item = append_menu_item(editMenu, wxID_ANY, _L("Deselect all") + "\tEsc",
             _L("Deselects all objects"), [this, handle_key_event](wxCommandEvent&) {
                 wxKeyEvent e;
                 e.SetEventType(wxEVT_KEY_DOWN);
@@ -3330,6 +3730,21 @@ void MainFrame::init_menubar_as_editor()
                 }
                 m_plater->deselect_all(); },
             "", nullptr, [this](){return can_deselect(); }, this);
+#ifdef __WXOSX__
+        // "\tEsc" is a Cocoa key equivalent and runs before the GL view, so it
+        // deselects every object instead of letting Measure cancel one feature.
+        this->Bind(wxEVT_UPDATE_UI, [this, deselect_item](wxUpdateUIEvent &evt) {
+            const bool on_editor = m_tabpanel && m_tabpanel->GetSelection() == TabPosition::tp3DEditor;
+            GLCanvas3D *canvas = m_plater ? m_plater->get_view3D_canvas3D() : nullptr;
+            const GLGizmosManager::EType type = canvas ? canvas->get_gizmos_manager().get_current_type()
+                                                       : GLGizmosManager::Undefined;
+            const bool measuring = on_editor && (type == GLGizmosManager::Measure || type == GLGizmosManager::Assembly);
+            const wxString label = measuring ? _L("Deselect all") : _L("Deselect all") + "\tEsc";
+            if (deselect_item->GetItemLabel() != label)
+                deselect_item->SetItemLabel(label);
+            evt.Skip();
+        }, deselect_item->GetId());
+#endif
         //editMenu->AppendSeparator();
         //append_menu_check_item(editMenu, wxID_ANY, _L("Show Model Mesh(TODO)"),
         //    _L("Display triangles of models"), [this](wxCommandEvent& evt) {
@@ -3407,12 +3822,31 @@ void MainFrame::init_menubar_as_editor()
             [this]() { return (m_tabpanel->GetSelection() == TabPosition::tp3DEditor || m_tabpanel->GetSelection() == TabPosition::tpPreview) && m_plater->is_sidebar_enabled(); },
             this);
         viewMenu->AppendSeparator();
-        append_menu_check_item(viewMenu, wxID_ANY, _L("Show Labels by Layer") + "\t" + ctrl + "E", _L("Show Labels of printing by layer in 3D scene"),
-            [this](wxCommandEvent&) { m_plater->show_view3D_layer_labels(!m_plater->are_view3D_layer_labels_shown()); m_plater->get_current_canvas3D()->post_event(SimpleEvent(wxEVT_PAINT)); }, this,
-            [this]() { return m_plater->is_view3D_shown(); }, [this]() { return m_plater->are_view3D_layer_labels_shown(); }, this);
-        append_menu_check_item(viewMenu, wxID_ANY, _L("Show Labels by Object") + "\t" + ctrl + "Shift+" + "E", _L("Show Labels of printing by object in 3D scene"),
-            [this](wxCommandEvent&) { m_plater->show_view3D_object_labels(!m_plater->are_view3D_object_labels_shown()); m_plater->get_current_canvas3D()->post_event(SimpleEvent(wxEVT_PAINT)); }, this,
-            [this]() { return m_plater->is_view3D_shown(); }, [this]() { return m_plater->are_view3D_object_labels_shown(); }, this);
+        auto curr_plate_is_by_object = [this]() {
+            PartPlate *plate = m_plater->get_partplate_list().get_curr_plate();
+            return plate && plate->get_real_print_seq() == PrintSequence::ByObject;
+        };
+        wxMenuItem *labels_item = append_menu_check_item(viewMenu, wxID_ANY, _L("Show Labels by Layer") + "\t" + ctrl + "E", _L("Show Labels of printing by layer in 3D scene"),
+            [this, curr_plate_is_by_object](wxCommandEvent &) {
+                if (curr_plate_is_by_object())
+                    m_plater->show_view3D_object_labels(!m_plater->are_view3D_object_labels_shown());
+                else
+                    m_plater->show_view3D_layer_labels(!m_plater->are_view3D_layer_labels_shown());
+                m_plater->get_current_canvas3D()->post_event(SimpleEvent(wxEVT_PAINT));
+            },
+            this, [this]() { return m_plater->is_view3D_shown(); },
+            [this, curr_plate_is_by_object]() {
+                return curr_plate_is_by_object() ? m_plater->are_view3D_object_labels_shown() : m_plater->are_view3D_layer_labels_shown();
+            },
+            this);
+        this->Bind(wxEVT_UPDATE_UI, [this, labels_item, curr_plate_is_by_object](wxUpdateUIEvent &evt) {
+            if (curr_plate_is_by_object())
+                labels_item->SetItemLabel(_L("Show Labels by Object") + "\t" + "Shift+" + "E");
+            else
+                labels_item->SetItemLabel(_L("Show Labels by Layer") + "\t" + ctrl + "E");
+            evt.Enable(m_plater->is_view3D_shown());
+            evt.Check(curr_plate_is_by_object() ? m_plater->are_view3D_object_labels_shown() : m_plater->are_view3D_layer_labels_shown());
+        }, labels_item->GetId());
 
         append_menu_check_item(viewMenu, wxID_ANY, _L("Show &Overhang") + "\t" + ctrl + "L", _L("Show object overhang highlight in 3D scene"),
             [this](wxCommandEvent &) {
@@ -3465,9 +3899,13 @@ void MainFrame::init_menubar_as_editor()
     wxMenu* parent_menu = m_menubar->OSXGetAppleMenu();
     //auto preference_item = new wxMenuItem(parent_menu, QIDIStudioMenuPreferences + qidi_studio_id_base, _L("Preferences") + "\tCtrl+,", "");
         
+        // The apple menu is built by wxWidgets (wxMenuBar::CreateAppleMenu), 
+        // so each msgid here must match wx's own literal string. wx looks up 
+        // "Hide %s" and formats the app name into it at runtime, so the rendered 
+        // "Hide QIDIStudio" would never be looked up.
         std::string app_items[] = {
             L("Services"),
-            L("Hide QIDIStudio"),
+            L("Hide %s"),
             L("Hide Others"),
             L("Show All"),
             L("Quit QIDIStudio")
@@ -3708,7 +4146,9 @@ void MainFrame::init_menubar_as_editor()
                     js["cali_type"] = "third_cali_tutorial";
                     NetworkAgent *agent   = GUI::wxGetApp().getAgent();
                     if (agent) agent->track_event("third_cali", js.dump());
-                } catch (...) {}
+            } catch (...) {
+                BOOST_LOG_TRIVIAL(warning) << current_exception_message();
+            }
                 //wxLaunchDefaultBrowser("https://wiki.qidi3d.com/en/qidi-studio/Calibration", wxBROWSER_NEW_WINDOW);
             }, "", nullptr,
             [this]() {return m_plater->is_view3D_shown();; }, this);
@@ -3838,7 +4278,9 @@ void MainFrame::init_menubar_as_editor()
                 js["cali_type"] = "third_cali_tutorial";
                 NetworkAgent *agent = GUI::wxGetApp().getAgent();
                 if (agent) agent->track_event("third_cali", js.dump());
-            } catch (...) {}
+                } catch (...) {
+                    BOOST_LOG_TRIVIAL(warning) << current_exception_message();
+                }
             //wxLaunchDefaultBrowser("https://wiki.qidi3d.com/en/qidi-studio/Calibration", wxBROWSER_NEW_WINDOW);
         }, "", nullptr,
         [this]() {
@@ -4091,11 +4533,11 @@ void MainFrame::load_config_file()
     if (!cfiles.empty()) {
         wxGetApp().app_config->update_config_dir(get_dir_name(cfiles.back()));
         wxGetApp().load_current_presets();
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " presets has been import,and size is" << cfiles.size();
+        BOOST_LOG_TRIVIAL(info) << "presets has been import,and size is" << cfiles.size();
         NetworkAgent* agent = wxGetApp().getAgent();
         if (agent) {
 #if !QDT_RELEASE_TO_PUBLIC
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " user is: " << agent->get_user_id();
+            BOOST_LOG_TRIVIAL(info) << "user is: " << agent->get_user_id();
 #endif
         }
     }
@@ -4249,7 +4691,6 @@ void MainFrame::select_tab(wxPanel* panel)
 //QDS
 void MainFrame::jump_to_monitor(std::string dev_id)
 {
-    m_tabpanel->SetSelection(tpMonitor);
     if (dev_id.empty()) return;
 
     //cj_4
@@ -4261,6 +4702,7 @@ void MainFrame::jump_to_monitor(std::string dev_id)
     if (m_monitor != nullptr) {
         ((MonitorPanel*)m_monitor)->select_machine(dev_id);
     }
+    m_tabpanel->SetSelection(tpMonitor);
 }
 
 void MainFrame::jump_to_multipage()
@@ -4269,6 +4711,25 @@ void MainFrame::jump_to_multipage()
     ((MultiMachinePage*)m_multi_machine)->jump_to_send_page();
 }
 
+// Readable name for a tab index, for perf tracing.
+static const char *perf_tab_name(size_t tab)
+{
+    switch (tab) {
+    case MainFrame::tpHome: return "Home";
+    case MainFrame::tp3DEditor: return "3D Editor";
+    case MainFrame::tpPreview: return "Preview";
+    case MainFrame::tpMonitor: return "Device";
+    case MainFrame::tpMultiDevice: return "Multi-device";
+    case MainFrame::tpProject: return "Project";
+    case MainFrame::tpCalibration: return "Calibration";
+    case MainFrame::tpAuxiliary: return "Auxiliary";
+    case MainFrame::toDebugTool: return "Debug Tool";
+    case MainFrame::tpFilamentManager: return "Filament Manager";
+    case MainFrame::tpWebDevice: return "Web Device";
+    case size_t(-1): return "last selected";
+    default: return "unknown";
+    }
+}
 
 //QDS GUI refactor: remove unused layout new/dlg
 void MainFrame::select_tab(size_t tab/* = size_t(-1)*/)
@@ -4283,8 +4744,15 @@ void MainFrame::select_tab(size_t tab/* = size_t(-1)*/)
         //size_t new_selection = tab == (size_t)(-1) ? m_last_selected_tab : (m_layout == ESettingsLayout::Dlg && tab != 0) ? tab - 1 : tab;
         size_t new_selection = tab == (size_t)(-1) ? m_last_selected_tab : tab;
 
-        if (m_tabpanel->GetSelection() != (int)new_selection)
+        if (m_tabpanel->GetSelection() != (int)new_selection) {
             m_tabpanel->SetSelection(new_selection);
+#ifdef _WIN32
+            // Callers often start blocking work right after switching (e.g. importing a
+            // project behind a progress dialog that does not yield on Windows). Paint the
+            // new page and tab bar now, otherwise the previous page's pixels stay on screen.
+            ::RedrawWindow(GetHWND(), nullptr, nullptr, RDW_UPDATENOW | RDW_ALLCHILDREN);
+#endif
+        }
 #ifdef _MSW_DARK_MODE
         /*if (wxGetApp().tabs_as_menu()) {
             if (Tab* cur_tab = dynamic_cast<Tab*>(m_tabpanel->GetPage(new_selection)))
@@ -4302,6 +4770,7 @@ void MainFrame::select_tab(size_t tab/* = size_t(-1)*/)
         }
     };
 
+    PERF_TRACE(std::string("Switching to ") + perf_tab_name(tab) + " tab");
     select(false);
 }
 
@@ -4313,9 +4782,14 @@ void MainFrame::request_select_tab(TabPosition pos)
 }
 
 int MainFrame::get_calibration_curr_tab() {
-    if (m_calibration)
-        return m_calibration->get_tabpanel()->GetSelection();
-    return -1;
+    if (!m_calibration)
+        return -1;
+    // May run on the PrintJob worker. get_tabpanel() does not create widgets;
+    // before the first Show there is no tabbook to query.
+    auto* tabpanel = m_calibration->get_tabpanel();
+    if (!tabpanel)
+        return -1;
+    return tabpanel->GetSelection();
 }
 
 // Set a camera direction, zoom to all objects.
@@ -4405,6 +4879,14 @@ void MainFrame::set_print_button_to_default(PrintSelectType select_type)
 
 void MainFrame::add_to_recent_projects(const wxString& filename)
 {
+    // Never record a path that would break out of its attribute when the home page renders the
+    // recent-file list. Plater::load_project() rejects these too; this keeps any other caller safe.
+    // The whole path is checked, not just the file name: the home page renders the full path.
+    if (Plater::has_html_unsafe_path_characters(filename)) {
+        BOOST_LOG_TRIVIAL(warning) << "skipped project with unsafe characters in its path";
+        return;
+    }
+
     if (wxFileExists(filename))
     {
         m_recent_projects.AddFileToHistory(filename);
@@ -4434,10 +4916,15 @@ void MainFrame::FileHistory::AddFileToHistory(const wxString &file)
     if (this->m_fileMaxFiles == 0)
         return;
     wxFileHistory::AddFileToHistory(file);
-    if (m_load_called)
-        m_thumbnails.push_front(qds_3mf_get_thumbnail(into_u8(file).c_str()));
-    else
+    if (m_load_called) {
+        // The async scan has already run, so this entry has to be read here on the main thread.
+        std::string thumbnail = qds_3mf_get_thumbnail(into_u8(file).c_str());
+        if (thumbnail.empty())
+            BOOST_LOG_TRIVIAL(warning) << "no thumbnail in recent project " << PathSanitizer::sanitize(into_u8(file));
+        m_thumbnails.push_front(std::move(thumbnail));
+    } else {
         m_thumbnails.push_front("");
+    }
 }
 
 void MainFrame::FileHistory::RemoveFileFromHistory(size_t i)
@@ -4453,17 +4940,107 @@ size_t MainFrame::FileHistory::FindFileInHistory(const wxString & file)
     return m_fileHistory.Index(file);
 }
 
-void MainFrame::FileHistory::LoadThumbnails()
+void MainFrame::FileHistory::LoadThumbnailsAsync()
 {
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, GetCount()), [this](tbb::blocked_range<size_t> range) {
-        for (size_t i = range.begin(); i < range.end(); ++i) {
-            auto thumbnail = qds_3mf_get_thumbnail(into_u8(GetHistoryFile(i)).c_str());
-            if (!thumbnail.empty()) {
-                m_thumbnails[i] = thumbnail;
-            }
-        }
-    });
+    // Snapshot on the main thread. GetCount() / GetHistoryFile() read wxFileHistory's own array,
+    // which AddFileToHistory / RemoveFileFromHistory may reshape at any time, so a worker holding
+    // indices into it would read out of bounds.
+    std::vector<wxString> files;
+    files.reserve(GetCount());
+    for (size_t i = 0; i < GetCount(); ++i)
+        files.push_back(GetHistoryFile(i));
+
+    // Set this up front: entries added while the scan is still running then take the synchronous
+    // path in AddFileToHistory, instead of getting an empty thumbnail that nothing ever fills in.
     m_load_called = true;
+
+    if (files.empty()) {
+        BOOST_LOG_TRIVIAL(info) << "no recent project to load thumbnails for";
+        return;
+    }
+
+    BOOST_LOG_TRIVIAL(info) << KV(log_key::file_count, files.size()) << "load recent project thumbnails start";
+
+    auto state = m_state;
+    std::thread([this, state, files = std::move(files)]() mutable {
+        set_current_thread_name("recent_thumb");
+
+        // Nothing may escape into a detached thread: an exception reaching this frame would be an
+        // immediate std::terminate with no context. qds_3mf_get_thumbnail() swallows its own
+        // parse and allocation failures, but the conversions and allocations around it do not.
+        try {
+            // Touches nothing but its own stack, so there is no race against the main thread
+            // reading m_thumbnails through GetThumbnailUrl() while this runs.
+            auto                     start = std::chrono::steady_clock::now();
+            std::vector<std::string> data(files.size());
+            tbb::parallel_for(tbb::blocked_range<size_t>(0, files.size()), [&files, &data, &state](const tbb::blocked_range<size_t> &range) {
+                for (size_t i = range.begin(); i < range.end(); ++i) {
+                    // A single file can block for a long time when it lives in iCloud Drive and
+                    // its contents have been evicted, so stop fetching the rest once the frame
+                    // is on its way out.
+                    if (state->cancelled) return;
+                    std::string path = into_u8(files[i]);
+                    data[i]          = qds_3mf_get_thumbnail(path.c_str());
+                    // QDS_3mf_get_thumbnail() logs why the parse failed, but not which file it was
+                    // reading: it runs on several worker threads at once, so the two cannot be
+                    // matched up by thread id afterwards. Name the file here instead.
+                    if (data[i].empty())
+                        BOOST_LOG_TRIVIAL(warning) << "no thumbnail in recent project " << PathSanitizer::sanitize(path);
+                }
+            });
+
+            auto   ms     = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            size_t loaded = std::count_if(data.begin(), data.end(), [](const std::string &one) { return !one.empty(); });
+            if (state->cancelled)
+                BOOST_LOG_TRIVIAL(info) << KV(log_key::file_count, files.size()) << KV(log_key::thumbnail_count, loaded)
+                                        << "load recent project thumbnails cancelled after " << ms << " ms";
+            else
+                BOOST_LOG_TRIVIAL(info) << KV(log_key::file_count, files.size()) << KV(log_key::thumbnail_count, loaded)
+                                        << "load recent project thumbnails finished in " << ms << " ms";
+
+            // wxGetApp() dereferences wxApp::GetInstance(), which wxEntryCleanup() clears on the
+            // way out, so the check and the post have to be atomic with respect to cancel(). The
+            // lock is held only for the CallAfter, which just queues an event. ~FileHistory runs
+            // from DeleteAllTLWs(), before the instance is cleared, so cancelled covers that on
+            // its own; the second test only guards a teardown that skips the frame destructor.
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->cancelled || wxTheApp == nullptr) return;
+            wxGetApp().CallAfter([this, state, files = std::move(files), data = std::move(data)]() {
+                // Main thread, same thread that cancels, so a plain check is enough here.
+                if (state->cancelled) return;
+                ApplyThumbnails(files, data);
+                if (wxGetApp().mainframe && wxGetApp().mainframe->m_webview) wxGetApp().mainframe->m_webview->SendRecentList(-1);
+            });
+        } catch (const std::exception &ex) {
+            BOOST_LOG_TRIVIAL(error) << "LoadThumbnailsAsync failed: " << ex.what();
+        } catch (...) {
+            BOOST_LOG_TRIVIAL(error) << "LoadThumbnailsAsync failed";
+        }
+    }).detach();
+}
+
+void MainFrame::FileHistory::ApplyThumbnails(const std::vector<wxString> &files, const std::vector<std::string> &data)
+{
+    // Main thread. The history may have been added to or trimmed while the scan ran, which shifts
+    // every index, so look each file up again by path. FindFileInHistory returns (size_t)wxNOT_FOUND
+    // when the entry is gone, which the size check below rejects along with any stale index.
+    size_t applied = 0;
+    size_t dropped = 0;
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (data[i].empty())
+            continue;
+        size_t idx = FindFileInHistory(files[i]);
+        if (idx < m_thumbnails.size()) {
+            m_thumbnails[idx] = data[i];
+            ++applied;
+        } else {
+            ++dropped;
+        }
+    }
+    BOOST_LOG_TRIVIAL(info) << KV(log_key::thumbnail_count, applied) << "applied recent project thumbnails";
+    if (dropped > 0)
+        BOOST_LOG_TRIVIAL(warning) << KV(log_key::thumbnail_count, dropped)
+                                   << "dropped recent project thumbnails, the entries were removed while scanning";
 }
 
 inline void MainFrame::FileHistory::SetMaxFiles(int max)
@@ -4476,10 +5053,19 @@ inline void MainFrame::FileHistory::SetMaxFiles(int max)
 
 void MainFrame::get_recent_projects(boost::property_tree::wptree &tree, int images)
 {
+    size_t sent       = 0;
+    size_t with_image = 0;
+    size_t missing    = 0;
     for (size_t i = 0; i < m_recent_projects.GetCount(); ++i) {
         boost::property_tree::wptree item;
         std::wstring proj = m_recent_projects.GetHistoryFile(i).ToStdWstring();
-        item.put(L"project_name", proj.substr(proj.find_last_of(L"/\\") + 1));
+        std::wstring project_name = proj.substr(proj.find_last_of(L"/\\") + 1);
+        // Entries persisted by an older build may still carry a path that breaks out of the
+        // attribute it is rendered into, so filter on the way out as well as on the way in.
+        // Both fields below reach the page, so the full path has to be clean, not just the name.
+        if (Plater::has_html_unsafe_path_characters(wxString(proj)))
+            continue;
+        item.put(L"project_name", project_name);
         item.put(L"path", proj);
         boost::system::error_code ec;
         std::time_t t = boost::filesystem::last_write_time(proj, ec);
@@ -4487,7 +5073,7 @@ void MainFrame::get_recent_projects(boost::property_tree::wptree &tree, int imag
             std::tm* local_tm = std::localtime(&t);
             if (local_tm != nullptr)
             {
-                bool use_12h_format = wxGetApp().app_config->get("use_12h_time_format") == "true";
+                bool use_12h_format = wxGetApp().app_config->get_bool("use_12h_time_format");
 
                 // Format date and time: YYYY-MM-DD HH:MM[:SS][AM/PM]
                 std::wstringstream time_stream;
@@ -4505,13 +5091,24 @@ void MainFrame::get_recent_projects(boost::property_tree::wptree &tree, int imag
             }
             if (i <= images) {
                 auto thumbnail = m_recent_projects.GetThumbnailUrl(i);
-                if (!thumbnail.empty()) item.put(L"image", thumbnail);
+                if (!thumbnail.empty()) {
+                    item.put(L"image", thumbnail);
+                    ++with_image;
+                }
             }
         } else {
             item.put(L"time", _L("File is missing"));
+            ++missing;
         }
         tree.push_back({L"", item});
+        ++sent;
     }
+
+    // The home page renders whatever this builds, so this line says what it had to work with.
+    // images is the index up to which thumbnails are attached: -1 wraps around to SIZE_MAX in the
+    // comparison above, which is how callers ask for every one of them.
+    BOOST_LOG_TRIVIAL(info) << KV(log_key::file_count, sent) << KV(log_key::thumbnail_count, with_image)
+                            << "send recent project list, images up to " << images << ", missing files " << missing;
 }
 
 void MainFrame::open_recent_project(size_t file_id, wxString const & filename)
@@ -4569,6 +5166,7 @@ void MainFrame::remove_recent_project(size_t file_id, wxString const &filename)
 
 void MainFrame::load_url(wxString url)
 {
+    BOOST_LOG_TRIVIAL(trace);
     auto evt = new wxCommandEvent(EVT_LOAD_URL, this->GetId());
     evt->SetString(url);
     wxQueueEvent(this, evt);
@@ -4576,6 +5174,7 @@ void MainFrame::load_url(wxString url)
 
 void MainFrame::load_printer_url(wxString url)
 {
+    BOOST_LOG_TRIVIAL(trace);
     auto evt = new wxCommandEvent(EVT_LOAD_PRINTER_URL, this->GetId());
     evt->SetString(url);
     wxQueueEvent(this, evt);
@@ -4615,15 +5214,15 @@ void MainFrame::RunScript(wxString js)
 
 void MainFrame::RunScriptLeft(wxString js)
 {
-    BOOST_LOG_TRIVIAL(info) << "RunScriptLeft: " << js;
     if (m_webview != nullptr)
         m_webview->RunScriptLeft(js);
 }
 
 void MainFrame::technology_changed()
 {
-    // upadte DiffDlg
-    diff_dialog.update_presets();
+    // Skip if DiffPresetDialog was never opened (lazy creation).
+    if (m_diff_dialog)
+        m_diff_dialog->update_presets();
 
     // update menu titles
     PrinterTechnology pt = plater()->printer_technology();
@@ -4649,6 +5248,20 @@ void MainFrame::show_sync_dialog()
     wxQueueEvent(this, evt);
 }
 
+#ifdef __APPLE__
+void MainFrame::on_activate_app_show_sync_dialog(wxActivateEvent& evt)
+{
+    evt.Skip();
+    if (!evt.GetActive())
+        return;
+    if (!m_sync_dialog_pending_activate)
+        return;
+    m_sync_dialog_pending_activate = false;
+    wxGetApp().Unbind(wxEVT_ACTIVATE_APP, &MainFrame::on_activate_app_show_sync_dialog, this);
+    show_sync_dialog();
+}
+#endif // __APPLE__
+
 bool MainFrame::check_qdt_farm_client_installed()
 {
 #ifdef WIN32
@@ -4657,14 +5270,49 @@ bool MainFrame::check_qdt_farm_client_installed()
     LONG result_backup = RegOpenKeyEx(HKEY_LOCAL_MACHINE, TEXT("HKEY_CLASSES_ROOT\\qidi-farm-client\\shell\\open\\command"), 0, KEY_READ, &hKey);
 
     if (result == ERROR_SUCCESS || result_backup == ERROR_SUCCESS) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "QIDI Farm Manager Client found.";
+        BOOST_LOG_TRIVIAL(info) << "QIDI Farm Manager Client found.";
         RegCloseKey(hKey);
         return true;
     } else {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "QIDI Farm Manager Client Not found.";
+        BOOST_LOG_TRIVIAL(info) << "QIDI Farm Manager Client Not found.";
         return false;
     }
 
+#else
+    return false;
+#endif
+}
+
+bool MainFrame::check_qdt_farm_client_support_send_all()
+{
+#ifdef WIN32
+    static const Semver min_version_for_send_all(3, 1, 0);
+
+    wchar_t szVersion[64];
+    DWORD   dwType = 0;
+    DWORD   dwSize = sizeof(szVersion);
+    LONG    result = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\QIDI Tech\\QIDI Farm Manager Client", L"Version",
+                                  RRF_RT_REG_SZ, &dwType, szVersion, &dwSize);
+    if (result != ERROR_SUCCESS) {
+        BOOST_LOG_TRIVIAL(warning) << "Failed to read QIDI Farm Manager Client version from registry";
+        return false;
+    }
+
+    boost::optional<Semver> version;
+    try {
+        version = Semver::parse(boost::nowide::narrow(szVersion));
+    } catch (...) {
+        BOOST_LOG_TRIVIAL(warning) << current_exception_message();
+        return false;
+    }
+    if (!version) {
+        BOOST_LOG_TRIVIAL(warning) << "Failed to parse QIDI Farm Manager Client version";
+        return false;
+    }
+
+    bool supported = !(*version < min_version_for_send_all);
+    BOOST_LOG_TRIVIAL(info) << "QIDI Farm Manager Client send all supported=" << (supported ? "true" : "false");
+    return supported;
 #else
     return false;
 #endif
@@ -4695,6 +5343,23 @@ void MainFrame::update_calibration_preset_combos()
 
 void MainFrame::on_select_default_preset(SimpleEvent& evt)
 {
+#ifdef __APPLE__
+    if (!wxGetApp().IsActive()) {
+        if (!m_sync_dialog_pending_activate) {
+            m_sync_dialog_pending_activate = true;
+            wxGetApp().Bind(wxEVT_ACTIVATE_APP, &MainFrame::on_activate_app_show_sync_dialog, this);
+        }
+        return;
+    }
+#endif // __APPLE__
+
+    // When the user has been logged out (e.g. a minor account not linked to a guardian was force
+    // logged out right after login), don't prompt to sync cloud presets.
+    if (!wxGetApp().is_user_login()) {
+        BOOST_LOG_TRIVIAL(info) << "on_select_default_preset: skip cloud-sync prompt, user not logged in";
+        return;
+    }
+
     MessageDialog dialog(this,
                     _L("Do you want to synchronize your personal data from QIDI Cloud? \n"
                         "It contains the following information:\n"
@@ -4713,13 +5378,13 @@ void MainFrame::on_select_default_preset(SimpleEvent& evt)
         case wxID_YES: {
             wxGetApp().app_config->set_bool("sync_user_preset", true);
             wxGetApp().start_sync_user_preset(true);
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " sync_user_preset: true";
+            BOOST_LOG_TRIVIAL(info) << "sync_user_preset: true";
             break;
         }
         case wxID_NO:
             wxGetApp().app_config->set_bool("sync_user_preset", false);
             wxGetApp().stop_sync_user_preset();
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " sync_user_preset: false";
+            BOOST_LOG_TRIVIAL(info) << "sync_user_preset: false";
             break;
         default:
             break;
@@ -4752,6 +5417,7 @@ SettingsDialog::SettingsDialog(MainFrame* mainframe)
 //        wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMINIMIZE_BOX | wxMAXIMIZE_BOX, "settings_dialog"),
     m_main_frame(mainframe)
 {
+    PERF_TRACE("startup.settings_dialog.ctor");
     if (wxGetApp().is_gcode_viewer())
         return;
 

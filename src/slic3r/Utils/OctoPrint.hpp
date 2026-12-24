@@ -16,7 +16,7 @@ class Http;
 class OctoPrint : public PrintHost
 {
 public:
-    OctoPrint(DynamicPrintConfig *config, bool add_port);
+    OctoPrint(DynamicPrintConfig *config);
     OctoPrint(std::string host,std::string local_ip);
     ~OctoPrint() override = default;
 

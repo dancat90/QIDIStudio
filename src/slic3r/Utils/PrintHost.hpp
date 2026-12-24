@@ -91,6 +91,8 @@ struct PrintHostJob
     PrintHostUpload upload_data;
     std::unique_ptr<PrintHost> printhost;
     bool cancelled = false;
+    //dk14 
+    std::function<bool(PrintHost&, PrintHostUpload, PrintHost::ProgressFn, PrintHost::ErrorFn)> upload_override;
 
     PrintHostJob() {}
     PrintHostJob(const PrintHostJob&) = delete;
@@ -100,6 +102,7 @@ struct PrintHostJob
         , cancelled(other.cancelled)
         , create_time(std::move(other.create_time))
         , sendinginterval(other.sendinginterval)
+        , upload_override(std::move(other.upload_override)) //dk14
     {}
 
     PrintHostJob(DynamicPrintConfig *config)
@@ -116,7 +119,7 @@ struct PrintHostJob
         // y10
         create_time = std::move(other.create_time);
         sendinginterval = other.sendinginterval;
-
+        upload_override = std::move(other.upload_override); //dk14
         return *this;
     }
 
@@ -130,7 +133,10 @@ namespace GUI { class PrintHostQueueDialog; }
 class PrintHostJobQueue
 {
 public:
-    PrintHostJobQueue(GUI::PrintHostQueueDialog *queue_dialog);
+    // Called from enqueue(), before the upload thread starts. May create the dialog.
+    using QueueDialogGetter = std::function<GUI::PrintHostQueueDialog *()>;
+
+    PrintHostJobQueue(QueueDialogGetter get_queue_dialog);
     PrintHostJobQueue(const PrintHostJobQueue &) = delete;
     PrintHostJobQueue(PrintHostJobQueue &&other) = delete;
     ~PrintHostJobQueue();

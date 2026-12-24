@@ -1,10 +1,9 @@
-#include <GL/glew.h>
+﻿#include <GL/glew.h>
 #include "SkipPartCanvas.hpp"
 
 #include <opencv2/opencv.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
-#include <boost/log/trivial.hpp>
 #include <boost/thread/mutex.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <expat.h>
@@ -12,6 +11,7 @@
 #include <libslic3r/Color.hpp>
 #include <filesystem>
 #include <map>
+#include "libslic3r/Log.hpp"
 
 wxDEFINE_EVENT(EVT_ZOOM_PERCENT, wxCommandEvent);
 wxDEFINE_EVENT(EVT_CANVAS_PART, wxCommandEvent);

@@ -1,4 +1,4 @@
-#include "BitmapCache.hpp"
+﻿#include "BitmapCache.hpp"
 
 #include "libslic3r/Utils.hpp"
 #include "../Utils/MacDarkMode.hpp"
@@ -362,7 +362,7 @@ NSVGimage* BitmapCache::nsvgParseFromFileWithReplace(const char* filename, const
     fseek(fp, 0, SEEK_END);
     size = ftell(fp);
     fseek(fp, 0, SEEK_SET);
-     data = (char*)malloc(size + 1);
+    data = (char*)malloc(size + 1);
     if (data == NULL) goto error;
     if (fread(data, 1, size, fp) != size) goto error;
     data[size] = '\0';	// Must be null terminated.
@@ -445,6 +445,13 @@ wxBitmap* BitmapCache::load_svg(const std::string &light_bitmap_name, unsigned t
 
     int   width    = (int)(svg_scale * image->width + 0.5f);
     int   height   = (int)(svg_scale * image->height + 0.5f);
+    // Guard narrow/tall SVGs from rounding to zero width/height.
+    if (width <= 0) {
+        width = 1;
+    }
+    if (height <= 0) {
+        height = 1;
+    }
     int   n_pixels = width * height;
     if (n_pixels <= 0) {
         ::nsvgDelete(image);
@@ -499,6 +506,13 @@ wxBitmap* BitmapCache::load_svg2(const std::string& bitmap_name, unsigned target
 
     int   width = (int)(svg_scale * image->width + 0.5f);
     int   height = (int)(svg_scale * image->height + 0.5f);
+    // Guard narrow/tall SVGs from rounding to zero width/height.
+    if (width <= 0) {
+        width = 1;
+    }
+    if (height <= 0) {
+        height = 1;
+    }
     int   n_pixels = width * height;
     if (n_pixels <= 0) {
         ::nsvgDelete(image);
@@ -640,10 +654,13 @@ bool BitmapCache::load_from_svg_file_change_color(const std::string &filename, u
     temp_color[7]             = '\0';
     unsigned int change_color = nsvg__parseColorHex(temp_color);
     change_color |= (unsigned int) (1.0f * 255) << 24; // opacity
-    unsigned int green_color = 4282560000;
+    //y85
+    //unsigned int green_color = 4282560000;
+    unsigned int blue_color = 4294670660;
     for (NSVGshape* shape = image->shapes; shape != nullptr; shape = shape->next) {
-        // find green color
-        if (shape->fill.color == green_color) {
+        //y
+        // find blue color
+        if (shape->fill.color == blue_color) {
             shape->fill.color = change_color;
         }
     }
@@ -689,5 +706,6 @@ bool BitmapCache::load_from_svg_file_change_color(const std::string &filename, u
 
     return true;
 }
+
 } // namespace GUI
 } // namespace Slic3r

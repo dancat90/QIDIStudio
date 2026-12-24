@@ -1,6 +1,7 @@
-#include "WebUserLoginDialog.hpp"
+﻿#include "WebUserLoginDialog.hpp"
 
 #include <string.h>
+#include <algorithm>
 #include "I18N.hpp"
 #include "libslic3r/AppConfig.hpp"
 #include "slic3r/GUI/wxExtensions.hpp"
@@ -20,35 +21,143 @@
 #include <boost/lexical_cast.hpp>
 #include <boost/algorithm/string.hpp>
 
+#include <nlohmann/json.hpp>
 #include "MainFrame.hpp"
 #include <boost/dll.hpp>
 
 #include <sstream>
 #include <slic3r/GUI/Widgets/WebView.hpp>
+#include "libslic3r/Log.hpp"
 #if QDT_RELEASE_TO_PUBLIC
 #include "../QIDI/QIDINetwork.hpp"
 #endif
-#include <nlohmann/json.hpp>
 
 
-using namespace std;
 using namespace nlohmann;
 
-
-namespace Slic3r {
-namespace GUI {
+namespace Slic3r { namespace GUI {
 
 #define NETWORK_OFFLINE_TIMER_ID 10001
 
 BEGIN_EVENT_TABLE(ZUserLogin, wxDialog)
-    EVT_TIMER(NETWORK_OFFLINE_TIMER_ID, ZUserLogin::OnTimer)
-    END_EVENT_TABLE()
+EVT_TIMER(NETWORK_OFFLINE_TIMER_ID, ZUserLogin::OnTimer)
+END_EVENT_TABLE()
 
-    int ZUserLogin::web_sequence_id = 20000;
+int ZUserLogin::web_sequence_id = 20000;
 
 ZUserLogin::ZUserLogin() : wxDialog((wxWindow*)(wxGetApp().mainframe), wxID_ANY, "QIDIStudio")
 {
     SetBackgroundColour(*wxWHITE);
+
+//y
+#if 0
+    // Url
+    NetworkAgent* agent = wxGetApp().getAgent();
+    if (!agent) {
+        std::string icon_path = (boost::format("%1%/images/QIDIStudioTitle.ico") % resources_dir()).str();
+        SetIcon(wxIcon(encode_path(icon_path.c_str()), wxBITMAP_TYPE_ICO));
+
+        SetBackgroundColour(*wxWHITE);
+
+        wxBoxSizer* m_sizer_main = new wxBoxSizer(wxVERTICAL);
+        auto m_line_top = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(-1, 1));
+        m_line_top->SetBackgroundColour(wxColour(166, 169, 170));
+        m_sizer_main->Add(m_line_top, 0, wxEXPAND, 0);
+
+        auto* m_message = new wxStaticText(this, wxID_ANY, _L("QIDI Network plug-in not detected."), wxDefaultPosition, wxDefaultSize, 0);
+        m_message->SetForegroundColour(*wxBLACK);
+        m_message->Wrap(FromDIP(360));
+
+        auto m_download_hyperlink = new wxHyperlinkCtrl(this, wxID_ANY, _L("Click here to download it."), wxEmptyString, wxDefaultPosition, wxDefaultSize, wxHL_DEFAULT_STYLE);
+        m_download_hyperlink->Bind(wxEVT_HYPERLINK, [this](wxCommandEvent& event) {
+            this->Close();
+            wxGetApp().ShowDownNetPluginDlg();
+            });
+        m_sizer_main->Add(m_message, 0, wxALIGN_CENTER | wxALL, FromDIP(15));
+        m_sizer_main->Add(m_download_hyperlink, 0, wxALIGN_CENTER | wxALL, FromDIP(10));
+        m_sizer_main->Add(0, 0, 1, wxBOTTOM, 10);
+
+        SetSizer(m_sizer_main);
+        m_sizer_main->SetSizeHints(this);
+        Layout();
+        Fit();
+        CentreOnParent();
+    }
+    else {
+        std::string host_url = agent->get_qiditech_host();
+        TargetUrl = host_url + "/sign-in";
+        m_networkOk = false;
+
+        // Use the validated locale: the website only serves the languages we ship
+        // translations for, and an unsupported prefix (e.g. "he") 404s.
+        wxString strlang = wxGetApp().current_language_code_safe().BeforeFirst('_');
+        if (strlang != "") {
+            TargetUrl = host_url + "/" + strlang + "/sign-in";
+        }
+
+        BOOST_LOG_TRIVIAL(info) << "login url = " << TargetUrl;
+
+        m_qdt_user_agent = wxString::Format("QDT-Slicer/v%s", SLIC3R_VERSION);
+
+        // set the frame icon
+
+        // Create the webview
+        m_browser = WebView::CreateWebView(this, TargetUrl);
+        if (m_browser == nullptr) {
+            wxLogError("Could not init m_browser");
+            return;
+        }
+        m_browser->Hide();
+        m_browser->SetSize(0, 0);
+
+        // Log backend information
+        // wxLogMessage(wxWebView::GetBackendVersionInfo().ToString());
+        // wxLogMessage("Backend: %s Version: %s",
+        // m_browser->GetClassInfo()->GetClassName(),wxWebView::GetBackendVersionInfo().ToString());
+        // wxLogMessage("User Agent: %s", m_browser->GetUserAgent());
+
+        // Connect the webview events
+        Bind(wxEVT_WEBVIEW_NAVIGATING, &ZUserLogin::OnNavigationRequest, this, m_browser->GetId());
+        Bind(wxEVT_WEBVIEW_NAVIGATED, &ZUserLogin::OnNavigationComplete, this, m_browser->GetId());
+        Bind(wxEVT_WEBVIEW_LOADED, &ZUserLogin::OnDocumentLoaded, this, m_browser->GetId());
+        Bind(wxEVT_WEBVIEW_ERROR, &ZUserLogin::OnError, this, m_browser->GetId());
+        Bind(wxEVT_WEBVIEW_NEWWINDOW, &ZUserLogin::OnNewWindow, this, m_browser->GetId());
+        Bind(wxEVT_WEBVIEW_TITLE_CHANGED, &ZUserLogin::OnTitleChanged, this, m_browser->GetId());
+        Bind(wxEVT_WEBVIEW_FULLSCREEN_CHANGED, &ZUserLogin::OnFullScreenChanged, this, m_browser->GetId());
+        Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, &ZUserLogin::OnScriptMessage, this, m_browser->GetId());
+
+        // Connect the idle events
+        // Bind(wxEVT_IDLE, &ZUserLogin::OnIdle, this);
+        // Bind(wxEVT_CLOSE_WINDOW, &ZUserLogin::OnClose, this);
+
+        // UI
+        SetTitle(_L("Login"));
+        // Set a more sensible size for web browsing
+        wxSize pSize = FromDIP(wxSize(650, 840));
+
+        int screenheight = wxSystemSettings::GetMetric(wxSYS_SCREEN_Y, NULL);
+        int screenwidth = wxSystemSettings::GetMetric(wxSYS_SCREEN_X, NULL);
+
+        // The remote sign-in page's layout can run taller than the screen
+        // (reported overflowing short/laptop displays), so tie the dialog
+        // height to 60% of the screen height instead of the fixed 840
+        // above, scaling width to match so the original 650:840 aspect
+        // ratio is preserved.
+        // Below min_height the sign-in page's own content no longer fits
+        // and starts showing its own internal scrollbar.
+        int min_height = FromDIP(620);
+        int target_height = std::max(int(screenheight * 0.6), min_height);
+        pSize.x = int(pSize.x * (double(target_height) / pSize.y));
+        pSize.y = target_height;
+        SetSize(pSize);
+
+        int MaxY = (screenheight - pSize.y) > 0 ? (screenheight - pSize.y) / 2 : 0;
+        wxPoint tmpPT((screenwidth - pSize.x) / 2, MaxY);
+        Move(tmpPT);
+    }
+    wxGetApp().UpdateDlgDarkUI(this);
+#endif  
+    
     TargetUrl = "";
 
 #if QDT_RELEASE_TO_PUBLIC
@@ -60,6 +169,7 @@ ZUserLogin::ZUserLogin() : wxDialog((wxWindow*)(wxGetApp().mainframe), wxID_ANY,
     // set the frame icon
 
     // Create the webview
+    WebView::ClearQIDI3DTokenCookies();
     m_browser = WebView::CreateWebView(this, TargetUrl);
     if (m_browser == nullptr) {
         wxLogError("Could not init m_browser");
@@ -70,8 +180,7 @@ ZUserLogin::ZUserLogin() : wxDialog((wxWindow*)(wxGetApp().mainframe), wxID_ANY,
 
     Bind(wxEVT_WEBVIEW_NAVIGATING, &ZUserLogin::OnNavigationRequest, this, m_browser->GetId());
     Bind(wxEVT_WEBVIEW_NAVIGATED, &ZUserLogin::OnNavigationComplete, this, m_browser->GetId());
-    Bind(wxEVT_WEBVIEW_LOADED, &ZUserLogin::OnDocumentLoaded, this, m_browser->GetId());
-    Bind(wxEVT_WEBVIEW_ERROR, &ZUserLogin::OnError, this, m_browser->GetId());
+    // Bind(wxEVT_WEBVIEW_ERROR, &ZUserLogin::OnError, this, m_browser->GetId());
     Bind(wxEVT_WEBVIEW_NEWWINDOW, &ZUserLogin::OnNewWindow, this, m_browser->GetId());
     Bind(wxEVT_WEBVIEW_TITLE_CHANGED, &ZUserLogin::OnTitleChanged, this, m_browser->GetId());
     Bind(wxEVT_WEBVIEW_FULLSCREEN_CHANGED, &ZUserLogin::OnFullScreenChanged, this, m_browser->GetId());
@@ -80,17 +189,29 @@ ZUserLogin::ZUserLogin() : wxDialog((wxWindow*)(wxGetApp().mainframe), wxID_ANY,
     // UI
     SetTitle(_L("Login"));
     wxSize pSize = FromDIP(wxSize(650, 840));
-    SetSize(pSize);
 
     int     screenheight = wxSystemSettings::GetMetric(wxSYS_SCREEN_Y, NULL);
     int     screenwidth = wxSystemSettings::GetMetric(wxSYS_SCREEN_X, NULL);
+
+        // The remote sign-in page's layout can run taller than the screen
+        // (reported overflowing short/laptop displays), so tie the dialog
+        // height to 60% of the screen height instead of the fixed 840
+        // above, scaling width to match so the original 650:840 aspect
+        // ratio is preserved.
+        // Below min_height the sign-in page's own content no longer fits
+        // and starts showing its own internal scrollbar.
+        int min_height = FromDIP(620);
+        //lp02
+        int target_height = std::max(int(screenheight - FromDIP(80)), min_height);
+        pSize.y = std::min(int(pSize.y), target_height);
+        SetSize(pSize);
+
     int     MaxY = (screenheight - pSize.y) > 0 ? (screenheight - pSize.y) / 2 : 0;
     wxPoint tmpPT((screenwidth - pSize.x) / 2, MaxY);
     Move(tmpPT);
 }
 
-ZUserLogin::~ZUserLogin()
-{
+ZUserLogin::~ZUserLogin() {
     if (m_timer != NULL) {
         m_timer->Stop();
         delete m_timer;
@@ -98,34 +219,34 @@ ZUserLogin::~ZUserLogin()
     }
 }
 
-void ZUserLogin::OnTimer(wxTimerEvent& event)
-{
+void ZUserLogin::OnTimer(wxTimerEvent &event) {
     m_timer->Stop();
 
-    if (m_networkOk == false) {
+    if (m_networkOk == false)
+    {
         ShowErrorPage();
     }
 }
 
-bool ZUserLogin::run()
-{
+bool ZUserLogin::run() {
     m_timer = new wxTimer(this, NETWORK_OFFLINE_TIMER_ID);
     m_timer->Start(8000);
 
     if (this->ShowModal() == wxID_OK) {
         return true;
-    }
-    else {
+    } else {
         return false;
     }
 }
 
-void ZUserLogin::load_url(wxString& url)
+
+void ZUserLogin::load_url(wxString &url)
 {
     m_browser->LoadURL(url);
     m_browser->SetFocus();
     UpdateState();
 }
+
 
 /**
  * Method that retrieves the current state from the web control and updates
@@ -136,12 +257,11 @@ void ZUserLogin::UpdateState()
     // SetTitle(m_browser->GetCurrentTitle());
 }
 
-void ZUserLogin::OnIdle(wxIdleEvent& WXUNUSED(evt))
+void ZUserLogin::OnIdle(wxIdleEvent &WXUNUSED(evt))
 {
     if (m_browser->IsBusy()) {
         wxSetCursor(wxCURSOR_ARROWWAIT);
-    }
-    else {
+    } else {
         wxSetCursor(wxNullCursor);
     }
 }
@@ -155,34 +275,56 @@ void ZUserLogin::OnIdle(wxIdleEvent& WXUNUSED(evt))
  * Callback invoked when there is a request to load a new page (for instance
  * when the user clicks a link)
  */
-void ZUserLogin::OnNavigationRequest(wxWebViewEvent& evt)
+void ZUserLogin::OnNavigationRequest(wxWebViewEvent &evt)
 {
-    // wxLogMessage("%s", "Navigation request to '" + evt.GetURL() + "'(target='" + evt.GetTarget() + "')");
-    //// BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+    //wxLogMessage("%s", "Navigation request to '" + evt.GetURL() + "'(target='" + evt.GetTarget() + "')");
+    //BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+
     UpdateState();
 }
 
 /**
  * Callback invoked when a navigation request was accepted
  */
-void ZUserLogin::OnNavigationComplete(wxWebViewEvent& evt)
+void ZUserLogin::OnNavigationComplete(wxWebViewEvent &evt)
 {
     // wxLogMessage("%s", "Navigation complete; url='" + evt.GetURL() + "'");
-    //// BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+    //BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+
+    ShowBrowser();
+    UpdateState();
+}
+
+void ZUserLogin::ShowBrowser()
+{
+    if (m_browser == nullptr || m_browser->IsShown())
+        return;
 
     m_browser->Show();
     Layout();
-    UpdateState();
 }
 
 /**
  * Callback invoked when a page is finished loading
  */
-void ZUserLogin::OnDocumentLoaded(wxWebViewEvent& evt)
+void ZUserLogin::OnDocumentLoaded(wxWebViewEvent &evt)
 {
-    //// BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+    //BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+
     // Only notify if the document is the main frame, not a subframe
-    wxString      tmpUrl = evt.GetURL();
+    wxString tmpUrl = evt.GetURL();
+    NetworkAgent* agent = wxGetApp().getAgent();
+    std::string strHost = agent->get_qiditech_host();
+
+    if ( tmpUrl.Contains(strHost) ) {
+        m_networkOk = true;
+        // wxLogMessage("%s", "Document loaded; url='" + evt.GetURL() + "'");
+    }
+
+    // WebView2 reports an HTTP error status (404/5xx) as a failed navigation, so
+    // wxEVT_WEBVIEW_NAVIGATED is never sent and the browser would stay hidden,
+    // leaving a blank dialog. The document did load, so show it here as well.
+    ShowBrowser();
 
     UpdateState();
 }
@@ -190,15 +332,13 @@ void ZUserLogin::OnDocumentLoaded(wxWebViewEvent& evt)
 /**
  * On new window, we veto to stop extra windows appearing
  */
-void ZUserLogin::OnNewWindow(wxWebViewEvent& evt)
+void ZUserLogin::OnNewWindow(wxWebViewEvent &evt)
 {
-    //// BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+    //BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
 
     wxString flag = " (other)";
 
-    if (evt.GetNavigationAction() == wxWEBVIEW_NAV_ACTION_USER) {
-        flag = " (user)";
-    }
+    if (evt.GetNavigationAction() == wxWEBVIEW_NAV_ACTION_USER) { flag = " (user)"; }
 
     // wxLogMessage("%s", "New window; url='" + evt.GetURL() + "'" + flag);
 
@@ -209,20 +349,70 @@ void ZUserLogin::OnNewWindow(wxWebViewEvent& evt)
     UpdateState();
 }
 
-void ZUserLogin::OnTitleChanged(wxWebViewEvent& evt)
+void ZUserLogin::OnTitleChanged(wxWebViewEvent &evt)
 {
     // SetTitle(evt.GetString());
     // wxLogMessage("%s", "Title changed; title='" + evt.GetString() + "'");
 }
 
-void ZUserLogin::OnFullScreenChanged(wxWebViewEvent& evt)
+void ZUserLogin::OnFullScreenChanged(wxWebViewEvent &evt)
 {
     // wxLogMessage("Full screen changed; status = %d", evt.GetInt());
     ShowFullScreen(evt.GetInt() != 0);
 }
 
-void ZUserLogin::OnScriptMessage(wxWebViewEvent& evt)
+void ZUserLogin::OnScriptMessage(wxWebViewEvent &evt)
 {
+//y
+#if 0
+    wxString str_input = evt.GetString();
+    try {
+        json j = json::parse(into_u8(str_input));
+
+        wxString strCmd = j["command"];
+        if (strCmd == "user_login" || strCmd == "user_ticket_login") {
+            wxGetApp().handle_script_message(j.dump());
+            Close();
+        }
+        else if (strCmd == "get_localhost_url") {
+            BOOST_LOG_TRIVIAL(info) << "thirdparty_login: get_localhost_url";
+            wxGetApp().start_http_server();
+            std::string sequence_id = j["sequence_id"].get<std::string>();
+            CallAfter([this, sequence_id] {
+                json ack_j;
+                ack_j["command"] = "get_localhost_url";
+                ack_j["response"]["base_url"] = std::string(LOCALHOST_URL) + std::to_string(LOCALHOST_PORT);
+                ack_j["response"]["result"] = "success";
+                ack_j["sequence_id"] = sequence_id;
+                wxString str_js = wxString::Format("window.postMessage(%s)", ack_j.dump());
+                this->RunScript(str_js);
+            });
+        }
+        else if (strCmd == "thirdparty_login") {
+            BOOST_LOG_TRIVIAL(info) << "thirdparty_login: thirdparty_login";
+            if (j["data"].contains("url")) {
+                std::string jump_url = j["data"]["url"].get<std::string>();
+                CallAfter([this, jump_url] {
+                    wxString url = wxString::FromUTF8(jump_url);
+                    wxLaunchDefaultBrowser(url);
+                    });
+            }
+        }
+        else if (strCmd == "new_webpage") {
+            if (j["data"].contains("url")) {
+                std::string jump_url = j["data"]["url"].get<std::string>();
+                CallAfter([this, jump_url] {
+                    wxString url = wxString::FromUTF8(jump_url);
+                    wxLaunchDefaultBrowser(url);
+                    });
+            }
+            return;
+        }
+    } catch (std::exception &e) {
+        wxMessageBox(e.what(), "parse json failed", wxICON_WARNING);
+        Close();
+    }
+#endif
     wxString str_input = evt.GetString();
     BOOST_LOG_TRIVIAL(info) << "login web msg: " << evt.GetString() << "  " << __FUNCTION__;
     std::string token;
@@ -242,36 +432,35 @@ void ZUserLogin::OnScriptMessage(wxWebViewEvent& evt)
     ////wxLogMessage("Script message received; value = %s, handler = %s", evt.GetString(), evt.GetMessageHandler());
 }
 
-void ZUserLogin::RunScript(const wxString& javascript)
+void ZUserLogin::RunScript(const wxString &javascript)
 {
     // Remember the script we run in any case, so the next time the user opens
     // the "Run Script" dialog box, it is shown there for convenient updating.
     m_javascript = javascript;
 
-    if (!m_browser)
-        return;
+    if (!m_browser) return;
 
     WebView::RunScript(m_browser, javascript);
 }
 #if wxUSE_WEBVIEW_IE
-void ZUserLogin::OnRunScriptObjectWithEmulationLevel(wxCommandEvent& WXUNUSED(evt))
+void ZUserLogin::OnRunScriptObjectWithEmulationLevel(wxCommandEvent &WXUNUSED(evt))
 {
     wxWebViewIE::MSWSetModernEmulationLevel();
     RunScript("function f(){var person = new Object();person.name = 'Foo'; \
-person.lastName = 'Bar';return person;}f();");
+    person.lastName = 'Bar';return person;}f();");
     wxWebViewIE::MSWSetModernEmulationLevel(false);
 }
 
-void ZUserLogin::OnRunScriptDateWithEmulationLevel(wxCommandEvent& WXUNUSED(evt))
+void ZUserLogin::OnRunScriptDateWithEmulationLevel(wxCommandEvent &WXUNUSED(evt))
 {
     wxWebViewIE::MSWSetModernEmulationLevel();
     RunScript("function f(){var d = new Date('10/08/2017 21:30:40'); \
-var tzoffset = d.getTimezoneOffset() * 60000; return \
-new Date(d.getTime() - tzoffset);}f();");
+    var tzoffset = d.getTimezoneOffset() * 60000; return \
+    new Date(d.getTime() - tzoffset);}f();");
     wxWebViewIE::MSWSetModernEmulationLevel(false);
 }
 
-void ZUserLogin::OnRunScriptArrayWithEmulationLevel(wxCommandEvent& WXUNUSED(evt))
+void ZUserLogin::OnRunScriptArrayWithEmulationLevel(wxCommandEvent &WXUNUSED(evt))
 {
     wxWebViewIE::MSWSetModernEmulationLevel();
     RunScript("function f(){ return [\"foo\", \"bar\"]; }f();");
@@ -282,10 +471,10 @@ void ZUserLogin::OnRunScriptArrayWithEmulationLevel(wxCommandEvent& WXUNUSED(evt
 /**
  * Callback invoked when a loading error occurs
  */
-void ZUserLogin::OnError(wxWebViewEvent& evt)
+void ZUserLogin::OnError(wxWebViewEvent &evt)
 {
 #define WX_ERROR_CASE(type) \
-case type: category = #type; break;
+    case type: category = #type; break;
 
     wxString category;
     switch (evt.GetInt()) {
@@ -299,15 +488,22 @@ case type: category = #type; break;
         WX_ERROR_CASE(wxWEBVIEW_NAV_ERR_OTHER);
     }
 
-    if (evt.GetInt() == wxWEBVIEW_NAV_ERR_CONNECTION) {
-        if (m_timer != NULL)
+    if( evt.GetInt()==wxWEBVIEW_NAV_ERR_CONNECTION )
+    {
+        if(m_timer!=NULL)
             m_timer->Stop();
 
-        if (m_networkOk == false)
+        if (m_networkOk==false)
             ShowErrorPage();
     }
+    else
+    {
+        // Any other failure (e.g. an HTTP 404/5xx page, reported as
+        // wxWEBVIEW_NAV_ERR_OTHER) still has content to display.
+        ShowBrowser();
+    }
 
-    //// BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
+    //BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << ": " << evt.GetURL().ToUTF8().data();
     // wxLogMessage("%s", "Error; url='" + evt.GetURL() + "', error='" +
     // category + " (" + evt.GetString() + ")'");
 
@@ -318,7 +514,7 @@ case type: category = #type; break;
     UpdateState();
 }
 
-void ZUserLogin::OnScriptResponseMessage(wxCommandEvent& WXUNUSED(evt))
+void ZUserLogin::OnScriptResponseMessage(wxCommandEvent &WXUNUSED(evt))
 {
     // if (!m_response_js.empty())
     //{
@@ -329,7 +525,7 @@ void ZUserLogin::OnScriptResponseMessage(wxCommandEvent& WXUNUSED(evt))
     // RunScript("postMessage(\"AABBCCDD\");");
 }
 
-bool ZUserLogin::ShowErrorPage()
+bool  ZUserLogin::ShowErrorPage()
 {
     wxString ErrortUrl = from_u8((boost::filesystem::path(resources_dir()) / "web\\login\\error.html").make_preferred().string());
     load_url(ErrortUrl);
@@ -337,14 +533,4 @@ bool ZUserLogin::ShowErrorPage()
     return true;
 }
 
-std::string ZUserLogin::GetStudioLanguage()
-{
-    std::string strLanguage = wxGetApp().app_config->get("language");
-    boost::trim(strLanguage);
-    if (strLanguage.empty()) strLanguage = "en";
-
-    return strLanguage;
-}
-
-}
-} // namespace Slic3r::GUI
+}} // namespace Slic3r::GUI

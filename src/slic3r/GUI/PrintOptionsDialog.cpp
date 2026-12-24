@@ -11,6 +11,7 @@
 #include "DeviceCore/DevNozzleSystem.h"
 #include "DeviceCore/DevPrintOptions.h"
 #include "DeviceCore/DevFan.h"
+#include "libslic3r/Log.hpp"
 
 static const wxColour STATIC_BOX_LINE_COL = wxColour(238, 238, 238);
 static const wxColour STATIC_TEXT_CAPTION_COL = wxColour(100, 100, 100);
@@ -22,6 +23,52 @@ static StateColor btn_bg_green(std::pair<wxColour, int>(wxColour(194, 194, 194),
                                std::pair<wxColour, int>(wxColour(27, 136, 68), StateColor::Pressed),
                                std::pair<wxColour, int>(wxColour(61, 203, 115), StateColor::Hovered),
                                std::pair<wxColour, int>(wxColour(0, 177, 66), StateColor::Normal));
+
+namespace OpenDoorCheck
+{
+
+// UI order of the three-state switch, kept next to the label list below.
+static const MachineObject::DoorOpenCheckState MODE_BY_INDEX[] = {
+    MachineObject::DOOR_OPEN_CHECK_ENABLE_WARNING,
+    MachineObject::DOOR_OPEN_CHECK_ENABLE_SLOW_DOWN,
+    MachineObject::DOOR_OPEN_CHECK_ENABLE_PAUSE_PRINT,
+};
+static const int MODE_COUNT = (int) (sizeof(MODE_BY_INDEX) / sizeof(MODE_BY_INDEX[0]));
+
+std::vector<wxString> ModeSwitchOptions()
+{
+    return {_L("Notify only"), _L("Slow down toolhead"), _L("Pause printing")};
+}
+
+int IndexFromState(MachineObject::DoorOpenCheckState state)
+{
+    for (int i = 0; i < MODE_COUNT; i++) {
+        if (MODE_BY_INDEX[i] == state) return i;
+    }
+    return 0;
+}
+
+MachineObject::DoorOpenCheckState StateFromIndex(int index)
+{
+    if (index < 0 || index >= MODE_COUNT) return MachineObject::DOOR_OPEN_CHECK_ENABLE_WARNING;
+    return MODE_BY_INDEX[index];
+}
+
+bool ConfirmSlowDown(wxWindow *parent)
+{
+    wxString message = _L("When the door is opened during printing, the printer slows down the toolhead related moves for safety. "
+                          "This may increase the toolhead switching time and affect the print quality.");
+    wxString caption = _L("Enable Slow Down Toolhead?");
+
+    // Same pattern as the nozzle clumping confirmation: Cancel is the highlighted default so
+    // the user has to actively pick the option that may degrade the print.
+    MessageDialog dialog(parent, message, caption, wxICON_WARNING);
+    dialog.AddButton(wxID_CANCEL, _L("Cancel"), true);
+    dialog.AddButton(wxID_OK, _L("Enable Anyway"), false);
+    return dialog.ShowModal() == wxID_OK;
+}
+
+} // namespace OpenDoorCheck
 
 PrintOptionsDialog::PrintOptionsDialog(wxWindow* parent)
     : DPIDialog(parent, wxID_ANY, _L("Print Options"), wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX)
@@ -64,6 +111,7 @@ PrintOptionsDialog::PrintOptionsDialog(wxWindow* parent)
             else
                 BOOST_LOG_TRIVIAL(warning) << "print_option: lvl = " << lvl;
         }
+        update_ai_monitor_status();
         evt.Skip();
     });
 
@@ -77,6 +125,7 @@ PrintOptionsDialog::PrintOptionsDialog(wxWindow* parent)
             else
                 BOOST_LOG_TRIVIAL(warning) << "print_option: lvl = " << lvl;
         }
+        update_spaghetti_detection_status();
         evt.Skip();
     });
 
@@ -89,6 +138,7 @@ PrintOptionsDialog::PrintOptionsDialog(wxWindow* parent)
             else
                 BOOST_LOG_TRIVIAL(warning) << "print_option: lvl = " << lvl;
         }
+        update_purgechutepileup_detection_status();
         evt.Skip();
     });
 
@@ -101,6 +151,7 @@ PrintOptionsDialog::PrintOptionsDialog(wxWindow* parent)
             else
                 BOOST_LOG_TRIVIAL(warning) << "print_option: lvl = " << lvl;
         }
+        update_nozzleclumping_detection_status();
         evt.Skip();
     });
 
@@ -113,6 +164,7 @@ PrintOptionsDialog::PrintOptionsDialog(wxWindow* parent)
             else
                 BOOST_LOG_TRIVIAL(warning) << "print_option: lvl = " << lvl;
         }
+        update_airprinting_detection_status();
         evt.Skip();
     });
 
@@ -133,6 +185,13 @@ PrintOptionsDialog::PrintOptionsDialog(wxWindow* parent)
     m_cb_non_visual_airprinting_detection->Bind(wxEVT_TOGGLEBUTTON, [this](wxCommandEvent &evt) {
         if (obj) {
             obj->command_ams_air_print_detect(m_cb_non_visual_airprinting_detection->GetValue());
+        }
+        evt.Skip();
+    });
+
+    m_cb_air_printing_detection->Bind(wxEVT_TOGGLEBUTTON, [this](wxCommandEvent& evt) {
+        if (obj) {
+            obj->GetPrintOptions()->command_non_visual_airprinting_detection(m_cb_air_printing_detection->GetValue());
         }
         evt.Skip();
     });
@@ -184,7 +243,7 @@ PrintOptionsDialog::PrintOptionsDialog(wxWindow* parent)
     m_smart_nozzle_blob_mode_switch->Bind(wxCUSTOMEVT_MULTISWITCH_SELECTION, [this](wxCommandEvent& evt) {
         if (!obj) { evt.Skip(); return; }
         int sel = m_smart_nozzle_blob_mode_switch->GetSelection();
-        // UI: 0=Auto, 1=On, 2=Off ¡ú Protocol: 0=off, 1=on, 2=auto
+        // UI: 0=Auto, 1=On, 2=Off â†’ Protocol: 0=off, 1=on, 2=auto
         int mode_map[] = {2, 1, 0};
 
         // Auto -> On in-print confirmation: if the printer is currently in auto mode
@@ -254,6 +313,21 @@ PrintOptionsDialog::PrintOptionsDialog(wxWindow* parent)
         {
             if (obj) { obj->command_set_door_open_check(MachineObject::DOOR_OPEN_CHECK_ENABLE_WARNING); }
         }
+        evt.Skip();
+    });
+
+    m_open_door_mode_switch->Bind(wxCUSTOMEVT_MULTISWITCH_SELECTION, [this](wxCommandEvent& evt)
+    {
+        if (m_open_door_mode_syncing || !obj) { evt.Skip(); return; }
+
+        const MachineObject::DoorOpenCheckState state = OpenDoorCheck::StateFromIndex(evt.GetInt());
+        if (state == MachineObject::DOOR_OPEN_CHECK_ENABLE_SLOW_DOWN && !OpenDoorCheck::ConfirmSlowDown(this)) {
+            SyncOpenDoorModeSwitch(obj); // roll back to the state reported by the device
+            evt.Skip();
+            return;
+        }
+
+        obj->command_set_door_open_check(state);
         evt.Skip();
     });
 
@@ -706,7 +780,7 @@ void PrintOptionsDialog::update_options(MachineObject* obj_)
         line6->Hide();
     }
 
-    // Smart ÈýµµÄ£Ê½ÓÅÏÈ£¬ÓëÔ­ÓÐ Nozzle_Blob_Detection »¥³â
+    // Smart ä¸‰æ¡£æ¨¡å¼ä¼˜å…ˆï¼Œä¸ŽåŽŸæœ‰ Nozzle_Blob_Detection äº’æ–¥
     if (obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::Smart_Nozzle_Blob_Detection)->is_support_detect) {
         text_smart_nozzle_blob->Show();
         m_smart_nozzle_blob_mode_switch->Show();
@@ -768,6 +842,12 @@ void PrintOptionsDialog::update_options(MachineObject* obj_)
         text_non_visual_airprinting_detection->Hide();
     }
 
+    const bool support_air_printing_detection = obj_->GetPrintOptions()
+        ->GetDetectionOption(PrintOptionEnum::NonVisual_AirPrinting_Detection)->is_support_detect;
+    m_cb_air_printing_detection->Show(support_air_printing_detection);
+    text_air_printing_detection->Show(support_air_printing_detection);
+    text_air_printing_detection_caption->Show(support_air_printing_detection);
+
     UpdateOptionSavePrintFileToStorage(obj_);
     UpdateOptionOpenDoorCheck(obj_);
 
@@ -780,19 +860,21 @@ void PrintOptionsDialog::update_options(MachineObject* obj_)
     // Smart nozzle blob mode vs original nozzle blob
     if (obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::Smart_Nozzle_Blob_Detection)->is_support_detect) {
         int mode = obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::Smart_Nozzle_Blob_Detection)->current_detect_value;
-        // Protocol: 0=off, 1=on, 2=auto ¡ú UI: 0=Auto, 1=On, 2=Off
-        int ui_map[] = {2, 1, 0};  // off¡ú2, on¡ú1, auto¡ú0
+        // Protocol: 0=off, 1=on, 2=auto â†’ UI: 0=Auto, 1=On, 2=Off
+        int ui_map[] = {2, 1, 0};  // offâ†’2, onâ†’1, autoâ†’0
         int ui_sel = (mode >= 0 && mode <= 2) ? ui_map[mode] : 0;
         m_smart_nozzle_blob_mode_switch->SetSelection(ui_sel);
         update_smart_nozzle_blob_mode_desc(ui_sel);
     } else {
         m_cb_nozzle_blob->SetValue(obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::Nozzle_Blob_Detection)->current_detect_value);
     }
-    m_cb_plate_type->SetValue(obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::Buildplate_Type_Detection)->current_detect_value);
-    m_cb_plate_align->SetValue(obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::Buildplate_Align_Detection)->current_detect_value);
     m_cb_fod_check->SetValue(obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::FOD_Check_Detection)->current_detect_value);
     m_cb_displacement_detection->SetValue(obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::Displacement_Detection)->current_detect_value);
+    m_cb_plate_type->SetValue(obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::Buildplate_Type_Detection)->current_detect_value);
+    m_cb_plate_align->SetValue(obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::Buildplate_Align_Detection)->current_detect_value);
     m_cb_non_visual_airprinting_detection->SetValue(obj_->ams_air_print_status);
+    m_cb_air_printing_detection->SetValue(
+        obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::NonVisual_AirPrinting_Detection)->current_detect_value);
 
     m_cb_ai_monitoring->SetValue(obj_->GetPrintOptions()->GetDetectionOption(PrintOptionEnum::AI_Monitoring)->current_detect_value);
     for (auto i = AiMonitorSensitivityLevel::LOW; i < LEVELS_NUM; i = (AiMonitorSensitivityLevel) (i + 1)) {
@@ -843,6 +925,9 @@ void PrintOptionsDialog::update_options(MachineObject* obj_)
     update_purify_air_at_print_end(obj_);
 
     this->Thaw();
+    // The options above show/hide rows; that alone does not re-run the sizer of the
+    // scrolled window, so lay it out explicitly before the dialog itself.
+    m_scrollwindow->Layout();
     Layout();
 }
 
@@ -868,6 +953,7 @@ void PrintOptionsDialog::UpdateOptionOpenDoorCheck(MachineObject *obj)
         text_open_door->Hide();
         text_open_door_caption->Hide();
         open_door_switch_board->Hide();
+        m_open_door_mode_switch->Hide();
         return;
     }
 
@@ -881,11 +967,19 @@ void PrintOptionsDialog::UpdateOptionOpenDoorCheck(MachineObject *obj)
         text_open_door_caption->Hide();
         text_open_door->Hide();
         open_door_switch_board->Hide();
+        m_open_door_mode_switch->Hide();
         return;
     }
 
-    if (obj->get_door_open_check_state() != MachineObject::DOOR_OPEN_CHECK_DISABLE) {
-        m_cb_open_door->SetValue(true);
+    // Devices reporting fun2[27] get the extra "slow down toolhead" behaviour.
+    const bool support_slow_down = obj->support_door_open_check_slow_down();
+    const bool enabled           = obj->get_door_open_check_state() != MachineObject::DOOR_OPEN_CHECK_DISABLE;
+
+    m_cb_open_door->SetValue(enabled);
+    if (support_slow_down) {
+        SyncOpenDoorModeSwitch(obj);
+        m_open_door_mode_switch->Enable(enabled);
+    } else if (enabled) {
         open_door_switch_board->Enable();
 
         if (obj->get_door_open_check_state() == MachineObject::DOOR_OPEN_CHECK_ENABLE_WARNING) {
@@ -895,16 +989,29 @@ void PrintOptionsDialog::UpdateOptionOpenDoorCheck(MachineObject *obj)
             open_door_switch_board->updateState("right");
             open_door_switch_board->Refresh();
         }
-
     } else {
-        m_cb_open_door->SetValue(false);
         open_door_switch_board->Disable();
     }
 
     m_cb_open_door->Show();
     text_open_door->Show();
     text_open_door_caption->Show();
-    open_door_switch_board->Show();
+    open_door_switch_board->Show(!support_slow_down);
+    m_open_door_mode_switch->Show(support_slow_down);
+}
+
+void PrintOptionsDialog::SyncOpenDoorModeSwitch(MachineObject *obj)
+{
+    if (!obj) return;
+
+    // Keep the last selected behaviour visible while the detection is off, so the user
+    // can see what turning it back on will do.
+    const MachineObject::DoorOpenCheckState state = obj->get_door_open_check_state();
+    if (state == MachineObject::DOOR_OPEN_CHECK_DISABLE) return;
+
+    m_open_door_mode_syncing = true;
+    m_open_door_mode_switch->SetSelection(OpenDoorCheck::IndexFromState(state));
+    m_open_door_mode_syncing = false;
 }
 
 void PrintOptionsDialog::UpdateOptionSnapshot(MachineObject *obj)
@@ -1191,7 +1298,7 @@ wxBoxSizer* PrintOptionsDialog::create_settings_group(wxWindow* parent)
     //Printed Part Displacement Detection
     line_sizer = new wxBoxSizer(wxHORIZONTAL);
     m_cb_displacement_detection = new CheckBox(ai_refine_panel);
-    text_displacement_detection = new Label(ai_refine_panel, _L("Printed Part Displacement Detection"));
+    text_displacement_detection = new Label(ai_refine_panel, _L("Print Loosening Detection"));
     text_displacement_detection->SetFont(Label::Body_14);
     line_sizer->Add(FromDIP(5), 0, 0, 0);
     line_sizer->Add(m_cb_displacement_detection, 0, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(2));
@@ -1446,7 +1553,7 @@ wxBoxSizer* PrintOptionsDialog::create_settings_group(wxWindow* parent)
     text_nozzle_blob_caption->Hide();
     line7->Hide();
 
-    // Smart Nozzle Blob Detection ¡ª Èýµµ¹üÍ·¼ì²âÑ¡ÔñÆ÷
+    // Smart Nozzle Blob Detection â€” ä¸‰æ¡£è£¹å¤´æ£€æµ‹é€‰æ‹©å™¨
     line_sizer = new wxBoxSizer(wxHORIZONTAL);
     text_smart_nozzle_blob = new Label(parent, _L("Nozzle Clumping Detection"));
     text_smart_nozzle_blob->SetFont(Label::Body_14);
@@ -1489,6 +1596,30 @@ wxBoxSizer* PrintOptionsDialog::create_settings_group(wxWindow* parent)
     line_sizer->Add(text_non_visual_airprinting_detection, 1, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(5));
     sizer->Add(line_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(20));
 
+    //air printing detection, the non-visual one driven by fun2[32] / cfg[41]
+    line_sizer = new wxBoxSizer(wxHORIZONTAL);
+    m_cb_air_printing_detection = new CheckBox(parent);
+    text_air_printing_detection = new Label(parent, _L("Air Printing Detection"));
+    text_air_printing_detection->SetFont(Label::Body_14);
+    line_sizer->Add(FromDIP(5), 0, 0, 0);
+    line_sizer->Add(m_cb_air_printing_detection, 0, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(5));
+    line_sizer->Add(text_air_printing_detection, 1, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(5));
+    sizer->Add(line_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(18));
+
+    line_sizer = new wxBoxSizer(wxHORIZONTAL);
+    text_air_printing_detection_caption = new Label(parent, _L("Detects air printing caused by nozzle clogging, filament tangling, or filament grinding."));
+    text_air_printing_detection_caption->SetFont(Label::Body_12);
+    text_air_printing_detection_caption->Wrap(FromDIP(400));
+    text_air_printing_detection_caption->SetForegroundColour(STATIC_TEXT_CAPTION_COL);
+    line_sizer->Add(FromDIP(30), 0, 0, 0);
+    line_sizer->Add(text_air_printing_detection_caption, 1, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(0));
+    sizer->Add(line_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(18));
+    sizer->Add(0, 0, 0, wxTOP, FromDIP(15));
+
+    m_cb_air_printing_detection->Hide();
+    text_air_printing_detection->Hide();
+    text_air_printing_detection_caption->Hide();
+
     //Open Door Detection
     line_sizer = new wxBoxSizer(wxHORIZONTAL);
     m_cb_open_door = new CheckBox(parent);
@@ -1498,6 +1629,12 @@ wxBoxSizer* PrintOptionsDialog::create_settings_group(wxWindow* parent)
     text_open_door_caption->SetFont(Label::Body_12);
     open_door_switch_board = new SwitchBoard(parent, _L("Notification"), _L("Pause printing"), wxSize(FromDIP(200), FromDIP(26)));
     open_door_switch_board->Disable();
+    m_open_door_mode_switch = new MultiSwitchButton(parent);
+    m_open_door_mode_switch->SetFitOptionsToText();
+    m_open_door_mode_switch->SetOptions(OpenDoorCheck::ModeSwitchOptions());
+    m_open_door_mode_switch->SetSelection(0);
+    // Match the height of the two-state board; the width follows the option labels.
+    m_open_door_mode_switch->SetMinSize(wxSize(-1, FromDIP(26)));
     line_sizer->Add(FromDIP(5), 0, 0, 0);
     line_sizer->Add(m_cb_open_door, 0, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(5));
     line_sizer->Add(text_open_door, 1, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(5));
@@ -1505,7 +1642,18 @@ wxBoxSizer* PrintOptionsDialog::create_settings_group(wxWindow* parent)
     sizer->Add(line_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(18));
     sizer->Add(text_open_door_caption, 0, wxLEFT, FromDIP(58));
     sizer->Add(open_door_switch_board, 0, wxLEFT, FromDIP(58));
+
+    // A vertical sizer stretches its children to the full width, which would blow the
+    // switch up to the dialog width, so keep it at its own size with a trailing spacer.
+    wxBoxSizer *open_door_mode_sizer = new wxBoxSizer(wxHORIZONTAL);
+    open_door_mode_sizer->AddSpacer(FromDIP(58));
+    open_door_mode_sizer->Add(m_open_door_mode_switch, 0, wxALIGN_CENTER_VERTICAL | wxTOP, FromDIP(5));
+    open_door_mode_sizer->AddStretchSpacer();
+    sizer->Add(open_door_mode_sizer, 0, wxEXPAND | wxRIGHT, FromDIP(18));
     sizer->Add(0, 0, 0, wxTOP, FromDIP(15));
+
+    // Only one of the two behaviour selectors is shown, decided by UpdateOptionOpenDoorCheck().
+    m_open_door_mode_switch->Hide();
 
     m_snapshot_sizer = new wxBoxSizer(wxVERTICAL);
 
@@ -2021,7 +2169,9 @@ wxString PrinterPartsDialog::GetString(NozzleFlowType nozzle_flow_type) const {
         case Slic3r::S_FLOW: return _L("Standard");
         case Slic3r::H_FLOW: return _L("High flow");
         case Slic3r::U_FLOW: return _L("TPU High flow");
-        default: break;
+        case Slic3r::T_FLOW: return _L("TPU285");
+        case Slic3r::E_FLOW: return _L("E3D High Flow");
+        default: return wxEmptyString;
     }
 
     return wxEmptyString;

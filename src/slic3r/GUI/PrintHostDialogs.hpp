@@ -50,7 +50,7 @@ public:
         int progress = 0;    // in percent
         wxString error;
         int waittime = 0;
-
+        bool silent = false; //dk14 
         Event(wxEventType eventType, int winid, size_t job_id, int waittime, int progress);
 
         Event(wxEventType eventType, int winid, size_t job_id);

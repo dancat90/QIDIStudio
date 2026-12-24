@@ -13,10 +13,14 @@
 #include "Widgets/TextInput.hpp"
 #include "AmsMappingPopup.hpp"
 #include "SelectMachine.hpp"
+//dk14
+#include "../Utils/PrintHost.hpp"
+
+#include "QDSDeviceManager.hpp"
 
 #include <wx/wx.h>
-#include <thread>
-#include <mutex>
+//dk14
+#include <memory>
 
 // y21
 namespace Slic3r {
@@ -26,17 +30,6 @@ namespace GUI {
 #define SEND_LEFT_DEV_NAME 250
 #define SEND_LEFT_DEV_STATUS 250
 #define SEND_LEFT_TAKS_STATUS 180
-
-#define  DESIGN_SELECTOR_NOMORE_COLOR wxColour(248, 248, 248)
-#define  DESIGN_GRAY900_COLOR wxColour(38, 46, 48)
-#define  DESIGN_GRAY800_COLOR wxColour(50, 58, 61)
-#define  DESIGN_GRAY600_COLOR wxColour(144, 144, 144)
-#define  DESIGN_GRAY400_COLOR wxColour(166, 169, 170)
-#define  DESIGN_RESOUTION_PREFERENCES wxSize(FromDIP(540), -1)
-#define  DESIGN_COMBOBOX_SIZE wxSize(FromDIP(140), -1)
-#define  DESIGN_LARGE_COMBOBOX_SIZE wxSize(FromDIP(160), -1)
-#define  DESIGN_INPUT_SIZE wxSize(FromDIP(50), -1)
-
 
 #define THUMBNAIL_SIZE FromDIP(128)
 
@@ -57,6 +50,7 @@ class SendDeviceItem : public DeviceItem
 
 public:
     SendDeviceItem(wxWindow* parent, MachineObject* obj);
+    SendDeviceItem(wxWindow* parent, std::shared_ptr<QDSDevice> obj);//dk14
     ~SendDeviceItem() {};
 
     void DrawTextWithEllipsis(wxDC& dc, const wxString& text, int maxWidth, int left, int top = 0);
@@ -93,7 +87,8 @@ private:
     SortItem                            m_sort;
     bool                                device_name_big{ true };
     bool                                device_printable_big{ true };
-    bool                                device_en_ams_big{ true };
+    //dk14
+    bool                                device_en_ams_big{ false };
 
     Button*                             m_button_send{ nullptr };
     wxScrolledWindow*                   scroll_macine_list{ nullptr };
@@ -164,10 +159,6 @@ private:
     Button*                             m_button_add{ nullptr };
     bool                                m_isNetMode = false;
 
-    //y61
-    std::thread                         m_statusThread;
-    std::atomic<bool>                   m_stopThread{false};
-
 public:
     SendMultiMachinePage(Plater* plater = nullptr);
     ~SendMultiMachinePage();
@@ -177,6 +168,8 @@ public:
     void on_dpi_changed(const wxRect& suggested_rect);
     void on_sys_color_changed();
     void refresh_user_device();
+    //dk14
+    void sort_devices();
     void on_send(wxCommandEvent& event);
     bool Show(bool show);
 
@@ -195,17 +188,24 @@ public:
     void on_rename_enter();
     void check_fcous_state(wxWindow* window);
     void check_focus(wxWindow* window);
-    std::map<std::string, std::vector<std::string>> get_selected_machine_info() { return m_machine_info; };
+    //dk14
+    const std::map<std::string, std::shared_ptr<QDSDevice>>& get_selected_machine_info() const { return m_machine_info; }
     std::string get_project_name() { return into_u8(m_current_project_name); };
+
+    //dk14
+    PrintHostJob create_send_job(const std::shared_ptr<QDSDevice>& device);
+    bool multi_send_is_p2p(const std::shared_ptr<QDSDevice>& device);
+    bool multi_send_connect_p2p(const std::shared_ptr<QDSDevice>& device);
+    bool multi_send_by_http(PrintHost& host, const PrintHostUpload& upload_data, const PrintHost::ProgressFn& progress_fn);
+    bool multi_send_by_p2p(const std::shared_ptr<QDSDevice>& device, const PrintHostUpload& upload_data, const PrintHost::ProgressFn& progress_fn);
+    bool multi_send_one_device(const std::shared_ptr<QDSDevice>& device, PrintHost& host, PrintHostUpload upload_data,
+                               const PrintHost::ProgressFn& progress_fn, const PrintHost::ErrorFn& error_fn);
+    void multi_send_finish_batch();
     //y29
     void OnSelectedDevice(wxCommandEvent& evt);
     //y58
     void send_to_3mf();
 
-    //y61
-    void StartThread();
-    void StopThread(); 
-    void ThreadWorker();
     void OnClose(wxCloseEvent& event);
 
 protected:
@@ -219,7 +219,11 @@ protected:
     void init_timer();
 
 private:
-    std::map<std::string, std::vector<std::string>> m_machine_info;
+    //dk14
+    std::map<std::string, std::shared_ptr<QDSDevice>> m_machine_info;
+    std::string multi_p2p_serial;
+    int  multi_send_pending = 0;
+    bool multi_send_failed  = false;
     //y29
     std::vector<SendDeviceItem*> unSelectedItems;
     std::vector<SendDeviceItem*> SelectedItems;

@@ -70,15 +70,11 @@ PrinterTaskResult PrinterTaskDispatcher::dispatch(const PrinterTask& input_task)
 #if QDT_RELEASE_TO_PUBLIC
 PrinterTaskResult PrinterTaskDispatcher::dispatch(const PrinterTask& input_task, Environment env, TargetType target) const
 {
+    //dk14 
+    if (input_task.transport == PrinterTaskTransport::Local)
+        return dispatch(input_task);
+
     PrinterTask task = input_task;
-    if (task.transport == PrinterTaskTransport::Local) {
-        PrinterTaskResult result = build_local_task(task);
-        if (!result.success)
-            return result;
-
-        return dispatch_local(task);
-    }
-
     PrinterTaskResult result = build_cloud_task(task);
     if (!result.success)
         return result;
@@ -95,6 +91,25 @@ PrinterTaskResult PrinterTaskDispatcher::build_local_task(PrinterTask& task) con
 
     if (!task.local_commands.empty() || !task.local_action_type.empty())
         return { true, PrinterTaskErrorCode::None, "" };
+    //lp02
+    if (task.type == PrinterTaskType::StatusPanel && task.event_type == EVTSET_BOX_DRYING) {
+        const auto data = json::parse(task.string_key);
+
+        LocalCommand command;
+        if (data.at("start").get<bool>()) {
+            command.script =
+                std::string("SAVE_VARIABLE VARIABLE=BOX_DRYING_ROLL_ENABLE VALUE=") +
+                (data.at("rotate").get<bool>() ? "1" : "0") +
+                "\nBOX_START_DRYING BOX=" + std::to_string(task.int_value) +
+                " TIME=" + std::to_string(data.at("hour").get<int>()) +
+                " TEMP=" + std::to_string(data.at("temp").get<int>());
+        } else {
+            command.script = "BOX_STOP_DRYING BOX=" + std::to_string(task.int_value);
+        }
+
+        task.local_commands.push_back(std::move(command));
+        return { true, PrinterTaskErrorCode::None, "" };
+    }
 
     static const std::unordered_map<wxEventType, std::string> local_event_to_script = {
         {EVTSET_EXTRUDER_TEMPERATURE, "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=%d"},
@@ -106,10 +121,13 @@ PrinterTaskResult PrinterTaskDispatcher::build_local_task(PrinterTask& task) con
         {EVTSET_X_AXIS, "G91\nG1 X%d F7800\nG90"},
         {EVTSET_Y_AXIS, "G91\nG1 Y%d F7800\nG90"},
         {EVTSET_Z_AXIS, "G91\nG1 Z%d F600\nG90"},
+        //dk13
+        {EVTSET_EXTRUESION, "G91\nG1 E%d F300\nG90"},
+        {EVTSET_BACK, "G91\nG1 E-%d F300\nG90"},
         {EVTSET_RETURN_SAFEHOME, "G28"},
         {EVTSET_INSERT_READ, "SET_ENABLE_RFID_READ ENABLE=\"%d\""},
         {EVTSET_BOOT_READ, "SET_ENABLE_INIT_READ_RFID ENABLE=\"%d\""},
-        {EVTSET_AUTO_FILAMENT, "SET_ENABLE_AUTO RELOAD ENABLE=\"%d\""},
+        {EVTSET_AUTO_FILAMENT, "SET_ENABLE_AUTO_RELOAD ENABLE=\"%d\""},
         {EVTSET_COOLLINGFAN_SPEED, "SET_FAN_SPEED FAN=cooling_fan SPEED="},
         {EVTSET_AUXILIARYFAN_SPEED, "SET_FAN_SPEED FAN=auxiliary_cooling_fan SPEED="},
         {EVTSET_CHAMBERFAN_SPEED, "SET_FAN_SPEED FAN=chamber_circulation_fan SPEED="},
@@ -135,6 +153,9 @@ PrinterTaskResult PrinterTaskDispatcher::build_local_task(PrinterTask& task) con
             task.event_type == EVTSET_X_AXIS ||
             task.event_type == EVTSET_Y_AXIS ||
             task.event_type == EVTSET_Z_AXIS ||
+            //dk13
+            task.event_type == EVTSET_EXTRUESION ||
+            task.event_type == EVTSET_BACK ||
             task.event_type == EVTSET_INSERT_READ ||
             task.event_type == EVTSET_BOOT_READ ||
             task.event_type == EVTSET_AUTO_FILAMENT ||
@@ -164,7 +185,8 @@ PrinterTaskResult PrinterTaskDispatcher::build_local_task(PrinterTask& task) con
             if (type_index < 0 || type_index > 2)
                 type_index = 0;
             task.local_action_type = types[type_index];
-            script = types[type_index];
+            //dk14
+            return { true, PrinterTaskErrorCode::None, "" };
         }
         task.local_commands.push_back(LocalCommand{ false, "script", script, "" });
         return { true, PrinterTaskErrorCode::None, "" };
@@ -246,6 +268,30 @@ PrinterTaskResult PrinterTaskDispatcher::build_cloud_task(PrinterTask& task) con
     body_json["serialNumber"] = task.device_id;
     // y84
     body_json["commandId"] = make_filament_info_command_id(task.device_id);
+    //lp02
+    if (task.type == PrinterTaskType::StatusPanel && task.event_type == EVTSET_BOX_DRYING) {
+        const auto data = json::parse(task.string_key);
+        body_json["box"] = task.int_value;
+
+        if (!data.at("start").get<bool>()) {
+            task.cloud_task_path = "/ams/box/dry/stop";
+            task.cloud_body = body_json.dump();
+        } else {
+            json rotate_body = {
+                {"serialNumber", task.device_id},
+                {"commandId", make_filament_info_command_id(task.device_id)},
+                {"enable", data.at("rotate").get<bool>()}
+            };
+
+            body_json["temp"] = data.at("temp");
+            body_json["hour"] = data.at("hour");
+
+            task.cloud_requests.emplace_back("/ams/drying/roll/enable", rotate_body.dump());
+            task.cloud_requests.emplace_back("/ams/box/dry/start",body_json.dump());
+        }
+
+        return { true, PrinterTaskErrorCode::None, "" };
+    }
 
     if (task.type == PrinterTaskType::StatusPanel) {
         static const std::unordered_map<wxEventType, std::string> cloud_event_to_path = {
@@ -391,22 +437,22 @@ PrinterTaskResult PrinterTaskDispatcher::dispatch_local(const PrinterTask& task)
     if (task.device_id.empty())
         return { false, PrinterTaskErrorCode::InvalidArgument, "device_id is empty" };
 
+    //dk14 Determine send failures and match the device ACK.
+    PrinterTaskResult result{ true, PrinterTaskErrorCode::None, "" };
     for (const LocalCommand& cmd : task.local_commands) {
         if (cmd.script.empty())
             continue;
-
-        if (cmd.use_custom_method) {
-            if (!m_device_manager->sendCommand(task.device_id, cmd.script_name, cmd.script, cmd.method))
-                return { false, PrinterTaskErrorCode::SendFailed, "failed to send printer command" };
-        } else {
-            m_device_manager->sendCommand(task.device_id, cmd.script);
-        }
+        //dk14
+        const json params = {{cmd.script_name, cmd.script}};
+        if (!m_device_manager->sendCommand(task.device_id, params,
+                cmd.use_custom_method ? cmd.method : "printer.gcode.script", result.command_id))
+            return { false, PrinterTaskErrorCode::SendFailed, "failed to send printer command" };
     }
-
-    if (!task.local_action_type.empty())
-        m_device_manager->sendActionCommand(task.device_id, task.local_action_type);
-
-    return { true, PrinterTaskErrorCode::None, "" };
+    //dk14
+    if (!task.local_action_type.empty() &&
+        !m_device_manager->sendCommand(task.device_id, json(), "printer.print." + task.local_action_type, result.command_id))
+        return { false, PrinterTaskErrorCode::SendFailed, "failed to send print control" };
+    return result;
 }
 
 #if QDT_RELEASE_TO_PUBLIC
@@ -419,7 +465,9 @@ PrinterTaskResult PrinterTaskDispatcher::dispatch_cloud(const PrinterTask& task,
     auto post_one = [&](const std::string& path, const std::string& body) -> bool {
         HttpData httpData;
         httpData.env = env;
-        httpData.target = target;
+        //lp02
+        //httpData.target = target;
+        httpData.target = (path == "/ams/box/dry/start" || path == "/ams/box/dry/stop") ? NONETYPE : target;
         httpData.taskPath = path;
         httpData.body = body.empty() ? "{}" : body;
 
@@ -445,8 +493,10 @@ PrinterTaskResult PrinterTaskDispatcher::dispatch_cloud(const PrinterTask& task,
     if (!post_one(task.cloud_task_path, task.cloud_body)) {
         return { false, PrinterTaskErrorCode::SendFailed, "http post task failed" };
     }
-//y84
-    return { true, PrinterTaskErrorCode::None, "" };
+    //dk14
+    const json body = json::parse(task.cloud_body, nullptr, false);
+    const std::string command_id = body.is_object() ? body.value("commandId", std::string()) : std::string();
+    return { true, PrinterTaskErrorCode::None, "", command_id };
 }
 #endif
 

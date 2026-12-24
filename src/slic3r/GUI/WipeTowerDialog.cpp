@@ -10,6 +10,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "MainFrame.hpp"
 #include "DeviceCore/DevConfigUtil.h"
+#include "libslic3r/Log.hpp"
 
 
 using namespace Slic3r;
@@ -152,6 +153,7 @@ wxString WipingDialog::BuildTableObjStr()
     obj["flush_volume_matrixs"] = json::array();
     obj["min_flush_volumes"] = json::array();
     obj["max_flush_volumes"] = json::array();
+    obj["max_flush_volume_limit"] = json::array();
     obj["min_flush_multiplier"] = g_min_flush_multiplier;
     obj["max_flush_multiplier"] = g_max_flush_multiplier;
     obj["is_dark_mode"] = wxGetApp().dark_mode();
@@ -169,7 +171,8 @@ wxString WipingDialog::BuildTableObjStr()
         GenericFlushPredictor pd(nozzle_flush_dataset[idx]);
         int min_flush_from_flush_data = pd.get_min_flush_volume();
         obj["min_flush_volumes"].push_back(std::min(min_flush_from_flush_data,min_flush_from_nozzle_volume));
-        obj["max_flush_volumes"].push_back(m_max_flush_volume);
+        obj["max_flush_volumes"].push_back(Slic3r::g_max_flush_volume);
+        obj["max_flush_volume_limit"].push_back(m_max_flush_volume);
     }
 
     auto obj_str = obj.dump();
@@ -261,6 +264,10 @@ WipingDialog::WipingDialog(wxWindow* parent, const int max_flush_volume) :
     wxSize scroll_size ={ std::min(max_scroll_size.x,estimate_size.x),std::min(max_scroll_size.y,estimate_size.y) };
     wxSize applied_size = scroll_size + extra_size;
 
+    /*y87: fix table display bug when language is not Chinese*/
+    const wxSize min_applied_size = { FromDIP(360), FromDIP(430) };
+    applied_size = { std::max(applied_size.x, min_applied_size.x), std::max(applied_size.y, min_applied_size.y) };
+
     wxSize scaled_screen_size = wxGetDisplaySize();
     double scale_factor = wxDisplay().GetScaleFactor();
     scaled_screen_size = { (int)(scaled_screen_size.x / scale_factor),(int)(scaled_screen_size.y / scale_factor) };
@@ -281,10 +288,11 @@ WipingDialog::WipingDialog(wxWindow* parent, const int max_flush_volume) :
     wxFileName fn(filepath_str);
     if(fn.FileExists()) {
         wxString url = wxFileSystem::FileNameToURL(fn);
-        BOOST_LOG_TRIVIAL(debug) << __FUNCTION__<< "File exists and load url " << url.ToStdString();
+        BOOST_LOG_TRIVIAL(debug) << "File exists and load url " << url;
         m_webview->LoadURL(url);
+        BOOST_LOG_TRIVIAL(debug) << "Successfully loaded url: " << url;
     } else {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__<< "WipingDialog.html not exist at path: " << filepath.string();
+        BOOST_LOG_TRIVIAL(error) << "WipingDialog.html not exist at path: " << filepath.string();
     }
 
     main_sizer->SetSizeHints(this);
@@ -303,7 +311,7 @@ WipingDialog::WipingDialog(wxWindow* parent, const int max_flush_volume) :
 
     m_webview->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, [this](wxWebViewEvent& evt) {
         std::string message = evt.GetString().ToStdString();
-        BOOST_LOG_TRIVIAL(debug) << __FUNCTION__<< "Received message: " << message;
+        BOOST_LOG_TRIVIAL(debug) << "Received message: " << message;
         try {
             json j = json::parse(message);
             if (j["msg"].get<std::string>() == "init") {
@@ -315,7 +323,7 @@ WipingDialog::WipingDialog(wxWindow* parent, const int max_flush_volume) :
                     wxString script2 = wxString::Format("buildText(%s)", text_obj_str);
                     bool result = m_webview->RunScript(script2);
                     if (!result) {
-                        BOOST_LOG_TRIVIAL(error) << __FUNCTION__<< "Failed to run buildText, retry without multi language";
+                        BOOST_LOG_TRIVIAL(error) << "Failed to run buildText, retry without multi language";
                         wxString script3 = wxString::Format("buildText(%s)", BuildTextObjStr(false));
                         m_webview->RunScript(script3);
                     }
@@ -371,16 +379,24 @@ WipingDialog::WipingDialog(wxWindow* parent, const int max_flush_volume) :
             }
         }
         catch (...) {
-            BOOST_LOG_TRIVIAL(error) << __FUNCTION__<< "Failed to parse json message: " << message;
+            BOOST_LOG_TRIVIAL(error) << "Failed to parse json message: " << message;
         }
         });
 }
 
+WipingDialog::~WipingDialog()
+{
+    // Same reason as NozzleListTable: the WKScriptMessageHandler keeps a non-retained pointer to
+    // the wxWebViewWebKit that ~wxWebViewWebKit() never unregisters, so a late message would be
+    // delivered to freed memory.
+    if (m_webview)
+        m_webview->RemoveScriptMessageHandler("wipingDialog");
+}
 
-int WipingDialog::CalcFlushingVolume(const wxColour& from, const wxColour& to, int min_flush_volume , int nozzle_flush_dataset)
+int WipingDialog::CalcFlushingVolume(const wxColour& from, const wxColour& to, int min_flush_volume , int nozzle_flush_dataset, const std::string& from_filament_id, const std::string& to_filament_id)
 {
     Slic3r::FlushVolCalculator calculator(min_flush_volume, Slic3r::g_max_flush_volume, nozzle_flush_dataset);
-    return calculator.calc_flush_vol(from.Alpha(), from.Red(), from.Green(), from.Blue(), to.Alpha(), to.Red(), to.Green(), to.Blue());
+    return calculator.calc_flush_vol(from_filament_id, to_filament_id, from.Alpha(), from.Red(), from.Green(), from.Blue(), to.Alpha(), to.Red(), to.Green(), to.Blue());
 }
 
 WipingDialog::VolumeMatrix WipingDialog::CalcFlushingVolumes(int extruder_id)
@@ -393,6 +409,11 @@ WipingDialog::VolumeMatrix WipingDialog::CalcFlushingVolumes(int extruder_id)
     std::vector<std::string> all_color_strs = full_config.option<ConfigOptionStrings>("filament_colour")->values;
     int flush_dataset_value = full_config.option<ConfigOptionIntsNullable>("nozzle_flush_dataset")->values[extruder_id];
     const std::vector<int> min_flush_volumes = get_min_flush_volumes(full_config, extruder_id);
+
+    const std::vector<std::string>& filament_ids = full_config.option<ConfigOptionStrings>("filament_ids")->values;
+    auto get_filament_id = [&filament_ids](int cfg_idx) -> std::string {
+        return (cfg_idx >= 0 && cfg_idx < (int)filament_ids.size()) ? filament_ids[cfg_idx] : std::string();
+    };
 
     std::vector<std::vector<wxColour>> multi_colors;
     for (size_t cfg_idx : physical_indices) {
@@ -424,11 +445,13 @@ WipingDialog::VolumeMatrix WipingDialog::CalcFlushingVolumes(int extruder_id)
                 flushing_volume = Slic3r::g_flush_volume_to_support;
             } else {
                 int min_flush_from = (from_cfg < (int)min_flush_volumes.size()) ? min_flush_volumes[from_cfg] : 0;
+                std::string from_filament_id = get_filament_id(from_cfg);
+                std::string to_filament_id = get_filament_id(to_cfg);
                 for (size_t i = 0; i < multi_colors[pi].size(); ++i) {
                     const wxColour& from = multi_colors[pi][i];
                     for (size_t j = 0; j < multi_colors[pj].size(); ++j) {
                         const wxColour& to = multi_colors[pj][j];
-                        int volume = CalcFlushingVolume(from, to, min_flush_from, flush_dataset_value);
+                        int volume = CalcFlushingVolume(from, to, min_flush_from, flush_dataset_value, from_filament_id, to_filament_id);
                         flushing_volume = std::max(flushing_volume, volume);
                     }
                 }

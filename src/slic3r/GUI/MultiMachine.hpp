@@ -4,6 +4,10 @@
 #include "GUI_Utils.hpp"
 #include "DeviceManager.hpp"
 #include <functional>
+//dk14
+#include <memory>
+
+#include "QDSDeviceManager.hpp"
 
 namespace Slic3r {
 namespace GUI {
@@ -22,6 +26,7 @@ class DeviceItem : public wxWindow
 {
 public:
     MachineObject* obj_{nullptr};
+    std::shared_ptr<QDSDevice> qdsobj_;//dk14
     int             state_online = { 0 }; //0-Offline 1-Online
     std::string     state_dev_name;     //device name
     int             state_printable{ 0 }; //0-idle 1-finish 2-failed 3-printing 4-upgrading 5-preset incompatible  6-unknown
@@ -36,6 +41,7 @@ public:
 public:
     
     DeviceItem(wxWindow* parent, MachineObject* obj);
+    DeviceItem(wxWindow* parent, std::shared_ptr<QDSDevice> obj);//dk14
     ~DeviceItem() {};
 
     void on_refresh(wxCommandEvent& evt);
@@ -45,6 +51,7 @@ public:
     wxString get_local_state_task();
     wxString get_cloud_state_task();
     MachineObject* get_obj() const { return obj_; }
+    const std::shared_ptr<QDSDevice>& get_qds_obj() const { return qdsobj_; }//dk14
 
     int get_state_online() const { return state_online; }
     int get_state_printable() const { return state_printable; }
@@ -58,6 +65,7 @@ public:
     void selected();
     void unselected();
     bool is_blocking_printing(MachineObject* obj_);
+    bool is_blocking_printing(const std::string& printer_type);//dk14
     void update_item(const DeviceItem* item);
     // y24
     std::string NormalizeVendor(const std::string& str);

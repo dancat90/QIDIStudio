@@ -1,3 +1,9 @@
+///////////////////////////////////////////////////////////////////////////
+// C++ code generated with wxFormBuilder (version 3.10.0-4761b0c)
+// http://www.wxformbuilder.org/
+//
+// PLEASE DO *NOT* EDIT THIS FILE!
+///////////////////////////////////////////////////////////////////////////
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Preset.hpp"
 #include "ParamsPanel.hpp"
@@ -6,10 +12,12 @@
 #include "MainFrame.hpp"
 #include "GUI_App.hpp"
 #include "Plater.hpp"
+
 #include "Widgets/Label.hpp"
 #include "Widgets/SwitchButton.hpp"
 #include "Widgets/Button.hpp"
 #include "GUI_Factories.hpp"
+#include "libslic3r/Log.hpp"
 
 
 namespace Slic3r {
@@ -291,7 +299,7 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
 
         m_compare_btn = new ScalableButton(m_top_panel, wxID_ANY, "compare", wxEmptyString, wxDefaultSize, wxDefaultPosition, wxBU_EXACTFIT | wxNO_BORDER, true);
         m_compare_btn->SetToolTip(_L("Compare presets"));
-        m_compare_btn->Bind(wxEVT_BUTTON, ([this](wxCommandEvent e) { wxGetApp().mainframe->diff_dialog.show(); }));
+        m_compare_btn->Bind(wxEVT_BUTTON, ([this](wxCommandEvent e) { wxGetApp().mainframe->diff_dialog().show(); }));
 
         m_setting_btn = new ScalableButton(m_top_panel, wxID_ANY, "table", wxEmptyString, wxDefaultSize, wxDefaultPosition, wxBU_EXACTFIT | wxNO_BORDER, true);
         m_setting_btn->SetToolTip(_L("View all object's settings"));
@@ -418,11 +426,11 @@ void ParamsPanel::create_layout()
         m_mode_sizer->Add(m_process_icon, 0, wxALIGN_CENTER);
         m_mode_sizer->AddSpacer(FromDIP(10));
         m_mode_sizer->Add( m_title_label, 0, wxALIGN_CENTER );
-        m_mode_sizer->AddStretchSpacer(2);
+        m_mode_sizer->AddSpacer(FromDIP(8));
         m_mode_sizer->Add(m_mode_region, 0, wxALIGN_CENTER);
-        m_mode_sizer->AddStretchSpacer(1);
+        m_mode_sizer->AddSpacer(FromDIP(8));
         m_mode_sizer->Add(m_tips_arrow, 0, wxALIGN_CENTER);
-        m_mode_sizer->AddStretchSpacer(12);
+        m_mode_sizer->AddStretchSpacer(1);
         m_mode_sizer->Add( m_title_view, 0, wxALIGN_CENTER );
         m_mode_sizer->AddSpacer(FromDIP(2));
         m_mode_sizer->Add(m_mode_view, 0, wxALIGN_CENTER);
@@ -559,7 +567,7 @@ void ParamsPanel::OnActivate()
     if (m_current_tab == NULL)
     {
         //the first time
-        BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": first time opened, set current tab to print");
+        BOOST_LOG_TRIVIAL(debug) << boost::format("first time opened, set current tab to print");
         // QDS: open/close tab
         //m_current_tab = m_tab_print;
         set_active_tab(m_tab_print ? m_tab_print : m_tab_filament);
@@ -582,7 +590,7 @@ void ParamsPanel::OnToggled(wxCommandEvent& event)
         return;
     }
 
-    //QDS: in develop mode the advanced switch is locked "on" ¡ª
+    //QDS: in develop mode the advanced switch is locked "on" â€”
     //snap it back and swallow the event so save_mode() is never reached
     //DK 2026.9.14-1
     if (Slic3r::GUI::wxGetApp().get_mode() == comDevelop) {
@@ -595,7 +603,7 @@ void ParamsPanel::OnToggled(wxCommandEvent& event)
     bool value = dynamic_cast<SwitchButton*>(event.GetEventObject())->GetValue();
     int mode_id;
 
-    BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": Advanced mode toogle to %1%") % value;
+    BOOST_LOG_TRIVIAL(info) << boost::format("Advanced mode toogle to %1%") % value;
 
     if (value)
     {
@@ -639,7 +647,7 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
     }
 
     m_current_tab = tab;
-    BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << boost::format(": set current to %1%, type=%2%") % cur_tab % cur_tab?cur_tab->type():-1;
+    BOOST_LOG_TRIVIAL(debug) << boost::format("set current to %1%, type=%2%") % cur_tab % (cur_tab ? cur_tab->type() : -1);
     update_mode();
 
     // QDS: open/close tab
@@ -680,8 +688,7 @@ void ParamsPanel::update_mode()
     if (mode_view == nullptr) return;
 
     //QDS: when develop mode is enabled, keep the advanced switch locked "on".
-    //Do NOT call Disable() here: a disabled window receives no mouse events,
-    //so the tooltip and the "no entry" cursor would not show. Clicks are blocked in OnToggled() instead.
+
     //DK 2026.9.14-2
     if (app_mode == comDevelop)
     {
@@ -693,6 +700,7 @@ void ParamsPanel::update_mode()
     //QDS: restore tooltip and cursor when develop mode is off
     mode_view->UnsetToolTip();
     mode_view->SetCursor(wxCursor(wxCURSOR_ARROW));
+    
     if (!mode_view->IsEnabled())
         mode_view->Enable();
 

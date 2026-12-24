@@ -3,8 +3,8 @@
 #include "format.hpp"
 #include "I18N.hpp"
 #include "GUI_ObjectList.hpp"
-#include "GLCanvas3D.hpp"
 #include "MainFrame.hpp"
+#include "Plater.hpp"
 #include "Tab.hpp"
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Utils.hpp"
@@ -19,12 +19,12 @@
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/nowide/fstream.hpp>
-#include <boost/log/trivial.hpp>
 #include <boost/property_tree/ini_parser.hpp>
 
 #include <cereal/archives/binary.hpp>
 #include <cereal/types/string.hpp>
 #include <cereal/types/vector.hpp>
+#include "libslic3r/Log.hpp"
 
 #define HINTS_CEREAL_VERSION 1
 // structure for writing used hints into binary file with version
@@ -455,25 +455,23 @@ void HintDatabase::load_hints_from_file(const boost::filesystem::path& path, std
 					// open preferences
 				}
 				else if (dict["hypertext_type"] == "preferences") {
-					std::string	page = dict["hypertext_preferences_page"];
-					std::string	item = dict["hypertext_preferences_item"];
-					HintData	hint_data{ id_string, key, text1, weight, was_displayed, hypertext_text, follow_text, disabled_tags, enabled_tags, false, documentation_link, img_url, internal_only, [page, item]() { wxGetApp().open_preferences(1, page); } };// 1 is to modify
+					HintData	hint_data{ id_string, key, text1, weight, was_displayed, hypertext_text, follow_text, disabled_tags, enabled_tags, false, documentation_link, img_url, internal_only, []() { wxGetApp().open_preferences(); } };
 					hints_vector.emplace_back(hint_data);
 				}
 				else if (dict["hypertext_type"] == "plater") {
 					std::string	item = dict["hypertext_plater_item"];
-					HintData	hint_data{ id_string, key, text1, weight, was_displayed, hypertext_text, follow_text, disabled_tags, enabled_tags, true, documentation_link, img_url, internal_only, [item]() { wxGetApp().plater()->canvas3D()->highlight_toolbar_item(item); } };
+					HintData	hint_data{ id_string, key, text1, weight, was_displayed, hypertext_text, follow_text, disabled_tags, enabled_tags, true, documentation_link, img_url, internal_only, [item]() { wxGetApp().plater()->highlight_toolbar_item(item); } };
 					hints_vector.emplace_back(hint_data);
 				}
 				else if (dict["hypertext_type"] == "gizmo") {
 					std::string	item = dict["hypertext_gizmo_item"];
-					HintData	hint_data{ id_string, key, text1, weight, was_displayed, hypertext_text, follow_text, disabled_tags, enabled_tags, true, documentation_link, img_url, internal_only, [item]() { wxGetApp().plater()->canvas3D()->highlight_gizmo(item); } };
+					HintData	hint_data{ id_string, key, text1, weight, was_displayed, hypertext_text, follow_text, disabled_tags, enabled_tags, true, documentation_link, img_url, internal_only, [item]() { wxGetApp().plater()->highlight_gizmo(item); } };
 					hints_vector.emplace_back(hint_data);
 				}
 				else if (dict["hypertext_type"] == "gallery") {
 					HintData	hint_data{ id_string, key, text1, weight, was_displayed, hypertext_text, follow_text, disabled_tags, enabled_tags, false, documentation_link, img_url, internal_only, []() {
 						// Deselect all objects, otherwise gallery wont show.
-						wxGetApp().plater()->canvas3D()->deselect_all();
+						wxGetApp().plater()->deselect_current_canvas();
 						//wxGetApp().obj_list()->load_shape_object_from_gallery(); }
 					} };
 					hints_vector.emplace_back(hint_data);
@@ -513,7 +511,7 @@ HintData* HintDatabase::get_hint(HintDataNavigation nav, bool is_helio)
 			return nullptr;
 		}
 	}
-
+	
 	try
 	{
 		const std::vector<HintData>& hints = is_helio ? m_loaded_helio_hints : m_loaded_hints;
@@ -538,6 +536,7 @@ HintData* HintDatabase::get_hint(HintDataNavigation nav, bool is_helio)
 	}
 	catch (const std::exception&)
 	{
+		BOOST_LOG_TRIVIAL(warning) << current_exception_message();
 		return nullptr;
 	}
 
@@ -559,56 +558,52 @@ HintData* HintDatabase::get_hint_by_key(const std::string& key)
 	return nullptr;
 }
 
-// bool HintDatabase::is_used(const std::string& id)
-// {
-// 	// load used ids from file
-// 	if (!m_used_ids_loaded) {
-// 		read_used_binary(m_used_ids);
-// 		m_used_ids_loaded = true;
-// 	}
-// 	// check if id is in used
-// 	for (const std::string& used_id : m_used_ids) {
-// 		if (used_id == id)
-// 		{
-// 			return true;
-// 		}
-// 	}
-// 	return false;
-// }
-// void HintDatabase::set_used(const std::string& id)
-// {
-// 	// check needed?
-// 	if (!is_used(id))
-// 	{
-// 		m_used_ids.emplace_back(id);
-// 	}
-// }
-// void HintDatabase::clear_used()
-// {
-// 	m_used_ids.clear();
-// }
-
-// void NotificationManager::HintNotification::count_spaces()
-// {
-// 	//determine line width
-// 	m_line_height = ImGui::CalcTextSize("A").y;
-
-
-// 	std::string text;
-// 	text = ImGui::WarningMarker;
-// 	float picture_width = ImGui::CalcTextSize(text.c_str()).x;
-// 	m_left_indentation = picture_width * 1.5f + m_line_height / 2;
-
-// 	// no left button picture
-// 	//m_left_indentation = m_line_height;
-
-// 	if (m_documentation_link.empty())
-// 		m_window_width_offset = m_left_indentation + m_line_height * 3.f;
-// 	else
-// 		m_window_width_offset = m_left_indentation + m_line_height * 5.5f;
-
-// 	m_window_width = m_line_height * 25;
-// }
+//size_t HintDatabase::get_random_next()
+//{
+//	if (!m_sorted_hints)
+//	{
+//		auto compare_wieght = [](const HintData& a, const HintData& b) { return a.weight < b.weight; };
+//		std::sort(m_loaded_hints.begin(), m_loaded_hints.end(), compare_wieght);
+//		m_sorted_hints = true;
+//		srand(time(NULL));
+//	}
+//	std::vector<size_t> candidates; // index in m_loaded_hints
+//	// total weight
+//	size_t total_weight = 0;
+//	for (size_t i = 0; i < m_loaded_hints.size(); i++) {
+//		if (!m_loaded_hints[i].was_displayed && tags_check(m_loaded_hints[i].disabled_tags, m_loaded_hints[i].enabled_tags)) {
+//			candidates.emplace_back(i);
+//			total_weight += m_loaded_hints[i].weight;
+//		}
+//	}
+//	// all were shown
+//	if (total_weight == 0) {
+//		clear_used();
+//		for (size_t i = 0; i < m_loaded_hints.size(); i++) {
+//			m_loaded_hints[i].was_displayed = false;
+//			if (tags_check(m_loaded_hints[i].disabled_tags, m_loaded_hints[i].enabled_tags)) {
+//				candidates.emplace_back(i);
+//				total_weight += m_loaded_hints[i].weight;
+//			}
+//		}
+//	}
+//	if (total_weight == 0) {
+//		BOOST_LOG_TRIVIAL(error) << "Hint notification random number generator failed. No suitable hint was found.";
+//		throw std::exception();
+//	}
+//	size_t random_number = rand() % total_weight + 1;
+//	size_t current_weight = 0;
+//	for (size_t i = 0; i < candidates.size(); i++) {
+//		current_weight += m_loaded_hints[candidates[i]].weight;
+//		if (random_number <= current_weight) {
+//			set_used(m_loaded_hints[candidates[i]].id_string);
+//			m_loaded_hints[candidates[i]].was_displayed = true;
+//			return candidates[i];
+//		}
+//	}
+//	BOOST_LOG_TRIVIAL(error) << "Hint notification random number generator failed.";
+//	throw std::exception();
+//}
 
 static int get_utf8_seq_length(const char* seq, size_t size)
 {

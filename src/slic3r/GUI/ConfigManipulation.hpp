@@ -3,12 +3,13 @@
 
 /*	 Class for validation config options
  *	 and update (enable/disable) IU components
- *	 
+ *
  *	 Used for config validation for global config (Print Settings Tab)
  *	 and local config (overrides options on sidebar)
  * */
 
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/SupportRecommendedParams.hpp"
 #include "Field.hpp"
 #include <wx/string.h>
 #include <set>
@@ -26,7 +27,7 @@ class ConfigManipulation
     bool                is_QDT_Printer{false};
     bool                m_alt_suboptimal_acknowledged{ false };
 
-    // function to loading of changed configuration 
+    // function to loading of changed configuration
     std::function<void()>                                       load_config = nullptr;
     std::function<void (const std::string&, bool toggle, int opt_index)>   cb_toggle_field = nullptr;
     std::function<void(const std::string &, bool toggle, int opt_index)> cb_toggle_line  = nullptr;
@@ -75,12 +76,20 @@ public:
     void    apply_null_fff_config(DynamicPrintConfig *config, std::vector<std::string> const &keys, std::map<ObjectBase*, ModelConfig*> const & configs);
 
     //QDS: FFF filament nozzle temperature range
-    void    check_nozzle_recommended_temperature_range(DynamicPrintConfig *config);
-    void    check_nozzle_temperature_range(DynamicPrintConfig* config);
-    void    check_nozzle_temperature_initial_layer_range(DynamicPrintConfig* config);
+    /**
+     * \brief Tell the user a typed nozzle temperature is outside the allowed range and gets reset
+     *
+     * \param entered     typed temperature
+     * \param min_allowed lower bound of the allowed range
+     * \param max_allowed upper bound of the allowed range
+     * \note Call before the value is clamped; the change caused by the clamp shows no further warning
+     */
+    void    report_nozzle_temperature_out_of_range(long entered, int min_allowed, int max_allowed);
+    void    check_tower_interface_print_temp(DynamicPrintConfig* config, int variant_idx);
     void    check_filament_max_volumetric_speed(DynamicPrintConfig *config);
     void    check_filament_scarf_setting(DynamicPrintConfig *config);
-    void    check_chamber_temperature(DynamicPrintConfig* config);
+    //QDS: keep the painted top/bottom color inside the solid shell, out of the sparse infill
+    void    check_color_penetration_layers(DynamicPrintConfig* config, const std::string& edited_key);
     //58
     void    check_box_temperature(DynamicPrintConfig* config);
     
@@ -91,27 +100,20 @@ public:
 
     int    show_spiral_mode_settings_dialog(bool is_object_config = false);
 
-private:
-    bool get_temperature_range(DynamicPrintConfig *config, int &range_low, int &range_high);
-
     //y58
     bool get_box_temperature_range(DynamicPrintConfig *config, int &range_low, int &range_high);
 };
 
-// ¸ù¾İÖ§³Å²ÄÁÏºÍÖ÷Ìå²ÄÁÏ£¬¹¹½¨ÍÆ¼öÅäÖÃµ½ DynamicPrintConfig
-// ·µ»ØÊÇ·ñÓĞÍÆ¼ö²ÎÊı
-bool build_support_recommended_config(const std::string& support_material, const std::string& model_material, DynamicPrintConfig& out_config);
-
-// ¸ù¾İÓÃ»§ÒÑÑ¡ÔñµÄÖ§³ÅÁÏºÍÄ£ĞÍÖ÷ÌåÁÏ£¬²éÑ¯ÊÇ·ñÓĞÍÆ¼ö²ÎÊı
-// support_filament_index: ÓÃ»§Ñ¡ÔñµÄÖ§³ÅÁÏË÷Òı (0-based)
-// model_material_type: Ä£ĞÍÖ÷ÌåÁÏÀàĞÍ (Èç "PLA")
-// model_material_name: Ä£ĞÍÖ÷ÌåÁÏÃû³Æ (Èç "QIDI PLA Basic")
-// ·µ»Ø true ±íÊ¾ÕÒµ½ÍÆ¼ö²ÎÊı£¬out_config °üº¬ÍÆ¼öÅäÖÃ
+// æŒ‰æ”¯æ’‘æ–™ä¸ä¸»ä½“æ–™æŸ¥æ¨èè¡¨ï¼ˆæ¯ç§ä¸»ä½“æ–™å…ˆæŸ¥æœºå‹æ¡ç›®å†æŸ¥é»˜è®¤æ¡ç›®ï¼‰ï¼Œå‘½ä¸­æ—¶æŠŠæ¨èå‚æ•°å†™å…¥ out_config
+// support_filament_index: æ”¯æ’‘æ–™ç´¢å¼• (0-based)
+// å¤šç§ä¸»ä½“æ–™æ—¶æ¯ç§éƒ½é¡»å‘½ä¸­ï¼›å‘½ä¸­ä¸åŒæ¡ç›®æ—¶å–ä¼˜å…ˆçº§æœ€ä½çš„ä¸€æ¡ï¼ˆåŒä¼˜å…ˆçº§å–å…ˆå‡ºç°çš„ï¼‰ï¼Œ
+// out_model_index ä¸ºå…¶ä¸‹æ ‡ï¼›å¯ä½œæ”¯æ’‘ä¸»ä½“é¡»æ‰€æœ‰ä¸»ä½“æ–™éƒ½å…è®¸
 bool query_support_recommended_params_for_combination(
     int support_filament_index,
-    const std::string& model_material_type,
-    const std::string& model_material_name,
-    DynamicPrintConfig& out_config);
+    const std::vector<SupportMaterialProperties> &model_materials,
+    DynamicPrintConfig& out_config,
+    SupportMaterialCombination &out_combination,
+    size_t &out_model_index);
 
 } // GUI
 } // Slic3r
