@@ -24,6 +24,7 @@
 #include <cfloat>
 #include <memory>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -84,6 +85,7 @@ public:
         m_final_purge(final_purge),
         m_layer_idx(-1),
         m_tool_change_idx(0),
+        m_sparse_layers_skipped(wipe_tower_sparse_layers_skipped(print_config)),
         m_plate_origin(plate_origin),
         m_single_extruder_multi_material(print_config.single_extruder_multi_material),
         m_enable_timelapse_print(print_config.timelapse_type.value == TimelapseType::tlSmooth),
@@ -91,6 +93,8 @@ public:
         m_is_first_print(true),
         m_print_config(&print_config)
     {
+        if (m_sparse_layers_skipped)
+            m_compacted_tower_z = compute_compacted_wipe_tower_z(tool_changes);
         // initialize with the extruder offset of master extruder id
         m_extruder_offsets.resize(print_config.filament_map.size(), print_config.extruder_offset.get_at(print_config.master_extruder_id.value - 1));
         const auto& filament_map = print_config.filament_map.values; // 1 based idx
@@ -121,6 +125,10 @@ private:
     // Postprocesses gcode: rotates and moves G1 extrusions and returns result
     std::string post_process_wipe_tower_moves(const WipeTower::ToolChangeResult& tcr, const Vec2f& translation, float angle) const;
 
+    // Print z of the compacted tower's own first layer, i.e. its top surface right above the bed.
+    // Returns 0 when the tower is not compacted.
+    double compacted_tower_base_z() const;
+
     // Left / right edges of the wipe tower, for the planning of wipe moves.
     const float                                                  m_left;
     const float                                                  m_right;
@@ -135,7 +143,13 @@ private:
     // Current layer index.
     int                                                          m_layer_idx;
     int                                                          m_tool_change_idx;
-    double                                                       m_last_wipe_tower_print_z = 0.f;
+    // Whether the tower this integration emits is actually compacted, see wipe_tower_sparse_layers_skipped().
+    // Every compaction branch below is gated on this rather than on wipe_tower_no_sparse_layers, so that
+    // emission stays on the plain path whenever the tower was planned onto every layer anyway.
+    const bool                                                   m_sparse_layers_skipped;
+    // Print z of the compacted tower per planned layer, only filled when the tower is compacted.
+    // Shared with the clearance validator through compute_compacted_wipe_tower_z().
+    std::vector<float>                                           m_compacted_tower_z;
 
     // QDS
     Vec3d                                                        m_plate_origin;
@@ -231,8 +245,8 @@ public:
 
     // QDS: detect lift type in needs_retraction
     bool        needs_retraction(const Polyline &travel, ExtrusionRole role, LiftType &lift_type);
-    std::string retract(bool toolchange = false, bool is_last_retraction = false, LiftType lift_type = LiftType::SpiralLift, bool apply_instantly = false);
-    std::string unretract(float extra_retract = 0.f) { return m_writer.unlift() + m_writer.unretract(extra_retract); }
+    std::string retract(bool toolchange = false, bool is_last_retraction = false, LiftType lift_type = LiftType::SpiralLift, bool apply_instantly = false, bool slow_lift = false);
+    std::string unretract(float extra_retract = 0.f, bool include_unlift = true);
     //QDS
     bool is_QDT_Printer();
 
@@ -287,6 +301,10 @@ private:
 
         bool is_open() const { return f; }
         bool is_error() const;
+        // Human-readable description of the first write/flush failure (errno-based),
+        // or an empty string if no OS-level error was recorded. Lets the caller report
+        // the real cause (e.g. "No space left on device") instead of guessing.
+        std::string get_last_error() const;
 
         void flush();
         void close();
@@ -306,13 +324,18 @@ private:
     private:
         FILE *f = nullptr;
         GCodeProcessor &m_processor;
+        // errno captured at the first failed fwrite/fflush, 0 if none.
+        int  m_write_errno = 0;        
     };
     void            _do_export(Print &print, GCodeOutputStream &file, ThumbnailsGeneratorCallback thumbnail_cb);
 
     //w44
     std::string generate_box_temp_command(const std::vector<unsigned int>& all_extruders, FullPrintConfig m_config);
 
-    static std::vector<LayerToPrint>        		                   collect_layers_to_print(const PrintObject &object);
+    // When out_empty_layer_warning is provided, the empty-layer warning text is written there instead
+    // of being pushed to the Print step immediately, so the caller can aggregate warnings from all
+    // objects into a single notification.
+    static std::vector<LayerToPrint>        		                   collect_layers_to_print(const PrintObject &object, std::string *out_empty_layer_warning = nullptr);
     static std::vector<std::pair<coordf_t, std::vector<LayerToPrint>>> collect_layers_to_print(const Print &print);
 
     struct LayerResult {
@@ -500,6 +523,21 @@ private:
     LiftType to_lift_type(ZHopType z_hop_types);
 
     std::string     set_extruder(unsigned int extruder_id, double print_z, bool by_object=false);
+
+    // Farthest-point timelapse: find the extrusion point farthest from camera (0,0)
+    void compute_farthest_point(const std::vector<LayerToPrint> &layers, int most_used_extruder,
+                                const std::map<std::pair<const SupportLayer *, ExtrusionRole>, unsigned int> &support_filaments);
+
+    struct TimelapseGCodeResult {
+        std::string          gcode;
+        Point                safe_pos{DefaultTimelapsePos};
+        std::optional<Point> final_pos;
+    };
+    TimelapseGCodeResult generate_timelapse_gcode(const Print &print, coordf_t print_z, int most_used_extruder,
+                                                  const std::set<size_t> *layer_object_label_ids,
+                                                  const std::vector<const PrintObject*> *printed_objects,
+                                                  bool skip_pos_pick = false);
+
     std::set<ObjectID>              m_objsWithBrim; // indicates the objs with brim
     std::set<ObjectID>              m_objSupportsWithBrim; // indicates the objs' supports with brim
     // Cache for custom seam enforcers/blockers for each layer.
@@ -524,6 +562,28 @@ private:
     AvoidCrossingPerimeters             m_avoid_crossing_perimeters;
     RetractWhenCrossingPerimeters       m_retract_when_crossing_perimeters;
     TimelapsePosPicker                  m_timelapse_pos_picker;
+
+    // Farthest-point timelapse context: pick the farthest point from camera for snapshot
+    struct FarthestPointTimelapseContext {
+        // Whether farthest-point timelapse is active for this layer
+        bool    enabled{false};
+        // The farthest extrusion point from camera (0,0) in global scaled coordinates (includes plate origin + inst.shift)
+        Point   farthest_point;
+        // farthest_point converted to mm (gcode coordinate space, includes plate origin)
+        Vec2d   farthest_gcode_pos{0, 0};
+        // Extruder index (0-based) that prints the farthest point
+        int     farthest_extruder_id{0};
+        // Whether the farthest point is printed by the photo head (most_used_extruder)
+        bool    farthest_is_photo_head{false};
+        // Whether inline timelapse gcode has already been inserted on this layer
+        bool    inserted_this_layer{false};
+        // The extruder used most on this layer, chosen as the photo head
+        int     most_used_extruder{0};
+        // Object labels for the current layer, used when inline timelapse is inserted from extrusion code.
+        std::set<size_t> layer_object_label_ids;
+    };
+    FarthestPointTimelapseContext m_farthest_point_timelapse;
+
     bool                                m_enable_loop_clipping;
     // If enabled, the G-code generator will put following comments at the ends
     // of the G-code lines: _EXTRUDE_SET_SPEED, _WIPE, _OVERHANG_FAN_START, _OVERHANG_FAN_END, _IRONING_FAN_START, _IRONING_FAN_END
@@ -573,16 +633,40 @@ private:
 
     // Heights (print_z) at which the skirt has already been extruded.
     std::vector<coordf_t>               m_skirt_done;
+    // Zero based filament of the last skirt layer, preferred again on the next one in multi-diameter prints.
+    unsigned int                        m_skirt_last_filament = (unsigned int)-1;
     // Has the brim been extruded already? Brim is being extruded only for the first object of a multi-object print.
     bool                                m_brim_done;
-    // Flag indicating whether the nozzle temperature changes from 1st to 2nd layer were performed.
+    // Whether the second layer setup has been performed.
     bool                                m_second_layer_things_done;
+    // Whether the bed has switched from its first layer temperature. Multi-diameter first bands rest on the
+    // bed above the second physical layer, so this can happen later than m_second_layer_things_done.
+    bool                                m_bed_temp_transition_done = false;
+    // Filaments that have completed their first-layer nozzle temperature transition.
+    std::set<unsigned int>              m_nozzle_temp_transition_done;    
     // Index of a last object copy extruded.
     std::pair<const PrintObject*, Point> m_last_obj_copy;
+    // Some sparse infill was emitted with a noisy pattern at or above the high-acceleration noise threshold.
+    bool                                m_has_high_accel_noise_infill = false;
     //QDS
     bool m_enable_label_object;
     std::vector<size_t> m_label_objects_ids;
     std::string _encode_label_ids_to_base64(std::vector<size_t> ids);
+    // Bit i mirrors m_label_objects_ids[i] and stays set while that object still has
+    // something left to print. Broadcast to the firmware through M639 so it can end the
+    // print early once every remaining object has been skipped.
+    uint64_t            m_remaining_objects_bitmap{0};
+    // Set when an object finished on the layer being generated; the next layer emits the
+    // broadcast right after change_layer(), which is guaranteed to sit outside M624/M625.
+    bool                m_pending_remaining_objects_gcode{false};
+    // Maps a layer index to the objects whose last layer it is. Only filled in by-layer mode.
+    std::map<size_t, std::vector<size_t>> m_objects_finished_at_layer;
+    bool        _is_object_skip_early_end_enabled() const;
+    void        _init_remaining_objects_bitmap();
+    std::string _remaining_objects_gcode() const;
+    void        _clear_remaining_object(size_t label_id);
+    void        _mark_objects_finished(size_t layer_idx);
+    void        _precompute_object_last_layers(const std::vector<std::pair<coordf_t, std::vector<LayerToPrint>>> &layers_to_print);
     float               m_smooth_coefficient{0.0f};
 
     // 1 << 0: A1 series cannot supprot traditional timelapse when printing by object (cannot turn on timelapse)
@@ -602,6 +686,8 @@ private:
 
     // QDS
     Print* m_curr_print = nullptr;
+    // 多口径时各耗材的喷嘴口径，导出前算好；为空表示非多口径，支撑细层不降速。
+    std::vector<double> m_multi_diameter_nozzles;    
     unsigned int m_toolchange_count;
     std::vector<unsigned int> m_filament_change_sequence;
     std::vector<unsigned int> m_nozzle_change_sequence;
@@ -641,6 +727,16 @@ private:
     // On the first printing layer. This flag triggers first layer speeds.
     //QDS
     bool                                on_first_layer() const { return m_layer != nullptr && m_layer->id() == 0 && abs(m_layer->bottom_z()) < EPSILON; }
+    bool                                filament_in_first_layer_phase(unsigned int filament_id) const;
+    // A merged first band is emitted above layer 0, but its extrusion height reaches back to the bed.
+    bool                                path_touches_bed(const ExtrusionPath &path) const {
+        return m_layer != nullptr && m_layer->print_z - path.height <= EPSILON;
+    }
+    bool                                path_starts_at_object_base(const ExtrusionPath &path) const {
+        return m_layer != nullptr && !m_layer->object()->layers().empty() &&
+               m_layer->print_z - path.height <=
+                   m_layer->object()->layers().front()->bottom_z() + EPSILON;
+    }
     // To control print speed of 1st object layer over raft interface.
     bool                                object_layer_over_raft() const { return m_object_layer_over_raft; }
 

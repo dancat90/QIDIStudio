@@ -20,6 +20,9 @@
 #include "CommonDefs.hpp"
 #include "Config.hpp"
 #include "Polygon.hpp"
+#include <array>
+#include <atomic>
+#include <set>
 #include <boost/preprocessor/facilities/empty.hpp>
 #include <boost/preprocessor/punctuation/comma_if.hpp>
 #include <boost/preprocessor/seq/for_each.hpp>
@@ -32,6 +35,8 @@
 
 namespace Slic3r {
 
+class DynamicPrintConfig;
+
 enum GCodeFlavor : unsigned char {
     gcfMarlinLegacy, gcfKlipper, gcfRepRapSprinter, gcfRepRapFirmware, gcfRepetier, gcfTeacup, gcfMakerWare, gcfMarlinFirmware, gcfSailfish, gcfMach3, gcfMachinekit,
     gcfSmoothie, gcfNoExtrusion
@@ -41,6 +46,14 @@ enum FilamentUsageType {
     SupportOnly,
     ModelOnly,
     Hybrid
+};
+
+// AMS load/unload timing-vector indices. Values stay aligned with the existing
+// preset layout; index 0 is reserved for the legacy external-spool slot.
+enum class AmsTimeType : int {
+    Ams     = 1,
+    AmsLite = 2,
+    N3SF    = 3,
 };
 
 enum class FuzzySkinType {
@@ -78,7 +91,23 @@ enum InfillPattern : int {
     ipConcentric, ipRectilinear, ipGrid, ipLine, ipCubic, ipTriangles, ipStars, ipGyroid, ipHoneycomb, ipAdaptiveCubic, ipMonotonic, ipMonotonicLine, ipAlignedRectilinear, ip3DHoneycomb,
     ipHilbertCurve, ipArchimedeanChords, ipOctagramSpiral, ipSupportCubic, ipSupportBase, ipConcentricInternal,
     ipLightning, ipCrossHatch, ipZigZag, ipCrossZag,ipFloatingConcentric, ipLockedZag, ip2DLattice,
+    ipIroningArchimedeanSpiral, ipGlobalMonotonicLine,
     ipCount,
+};
+
+enum class ConformalStagger {
+    None,
+    HalfStep,
+    Orthogonal,
+    Alternate,
+    Count,
+};
+
+enum class ConformalPole {
+    Layer,
+    Axis,
+    Bezier,
+    Count,
 };
 
 enum EnsureVerticalThicknessLevel{
@@ -219,6 +248,12 @@ enum TimelapseType : int {
     tlSmooth
 };
 
+// Which pair of opposite prime tower walls the diagonal side scrape runs on.
+enum SideScrapeFace : int {
+    sssfLeftRight = 0,
+    sssfFrontBack
+};
+
 enum DraftShield {
     dsDisabled, dsLimited, dsEnabled
 };
@@ -273,6 +308,7 @@ enum BedType {
     btPEI,
     btPTE,
     btSuperTack,
+    bt3DEffect,
     btCount
 };
 
@@ -350,7 +386,9 @@ enum NozzleVolumeType {
     nvtHighFlow,
     nvtHybrid,
     nvtTPUHighFlow,
-    nvtMaxNozzleVolumeType = nvtTPUHighFlow
+    nvtTPU285,
+    nvtE3DHighFlow,
+    nvtCount, // Always put this at the end
 };
 
 enum FilamentMapMode {
@@ -373,9 +411,9 @@ enum ReduceInfillRetractionMode {
 };
 
 // QDS: filament metal stickiness level (used in Auto mode of reduce_infill_retraction)
-// None means untested/custom filament °™ treated as Low for backward compatibility.
+// None means untested/custom filament ‚Äî treated as Low for backward compatibility.
 enum FilamentMetalStickiness {
-    fmsNone = 0,    // Not specified / untested °™ behaves like Low for reduce_infill_retraction
+    fmsNone = 0,    // Not specified / untested ‚Äî behaves like Low for reduce_infill_retraction
     fmsLow,         // Low metal stickiness (e.g. PLA) - reduce infill retraction is beneficial
     fmsMedium,      // Medium metal stickiness
     fmsHigh         // High metal stickiness (e.g. PETG) - retraction should not be skipped
@@ -385,14 +423,21 @@ inline bool is_auto_filament_map_mode(FilamentMapMode mode) {
     return mode == fmmAutoForFlush || mode == fmmAutoForMatch || mode == fmmAutoForQuality;
 }
 
+enum CounterboreHoleBridgingOption {
+    chbNone, chbBridges, chbFilled
+};
 extern std::string get_extruder_variant_string(ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type);
 
-// ◊Óª˘¥°µƒ≤Œ ˝idx≤È’“∑Ω∑®£¨±È¿˙varint list—∞’“∂‘”¶µƒidx
+// ÊúÄÂü∫Á°ÄÁöÑÂèÇÊï∞idxÊü•ÊâæÊñπÊ≥ïÔºåÈÅçÂéÜvarint listÂØªÊâæÂØπÂ∫îÁöÑidx
 extern int get_config_index_base(NozzleVolumeType volume_type, ExtruderType extruder_type, int variant_id_1based, const std::vector<std::string>& variant_list, const std::vector<int>& variant_ids_1based);
+
+// Map a filament_extruder_variant string onto printer_extruder_variant.
+// Returns -1 when the printer preset has no matching variant.
+extern int find_printer_variant_index(const DynamicPrintConfig &printer_config, const std::string &filament_variant);
 
 static std::set<NozzleVolumeType> get_valid_nozzle_volume_type() {
     std::set<NozzleVolumeType> type;
-    for (int i = 0; i <= nvtMaxNozzleVolumeType; ++i) {
+    for (int i = 0; i < nvtCount; ++i) {
         auto t = static_cast<NozzleVolumeType>(i);
         if (t == nvtHybrid) continue;
         type.insert(t);
@@ -400,7 +445,30 @@ static std::set<NozzleVolumeType> get_valid_nozzle_volume_type() {
     return type;
 }
 
+// The nozzle volume types the given extruder physically provides, as declared by the printer
+// profile's extruder_variant_list. An empty set means the profile could not be read and must be
+// treated as "unknown", not as "none". nvtHybrid is never reported: it describes an extruder
+// holding a mix of nozzles, not a nozzle the profile can offer.
+extern std::set<NozzleVolumeType> get_extruder_supported_nozzle_volume_types(const DynamicPrintConfig &printer_config, int extruder_id);
+
 std::string get_nozzle_volume_type_string(NozzleVolumeType nozzle_volume_type);
+
+// Canonical AMS timing type name used in slice_info (default_ams_type / ams_type).
+extern std::string get_ams_type_name(int ams_type);
+extern std::string get_ams_type_display_name(int ams_type);
+extern const std::vector<int>& get_ams_time_types();
+// Each AMS timing type owns a dedicated scalar option, so no option key needs an index
+// suffix. Returns an empty string for types without a timing option (e.g. external spool).
+extern std::string get_ams_load_time_key(int ams_type);
+extern std::string get_ams_unload_time_key(int ams_type);
+// The per-type scalar options gathered into AmsTimeType-indexed tables. Always large enough
+// to be indexed by any value from get_ams_time_types() without a bounds check. Index 0 is
+// the external spool, which has no AMS timing and therefore stays 0.
+extern std::vector<double> get_ams_load_times(const ConfigBase &config);
+extern std::vector<double> get_ams_unload_times(const ConfigBase &config);
+// Resolve machine-declared canonical AMS names to timing type enum values.
+extern std::vector<int> get_supported_ams_time_types(const std::vector<std::string> &supported_names);
+
 //w12
 enum class GCodeThumbnailsFormat {
     PNG, Qidi
@@ -425,6 +493,9 @@ static std::string bed_type_to_gcode_string(const BedType type)
         break;
     case btPTE:
         type_str = "textured_plate";
+        break;
+    case bt3DEffect:
+        type_str = "3d_effect_plate";
         break;
     default:
         type_str = "unknown";
@@ -451,6 +522,9 @@ static std::string get_bed_temp_key(const BedType type)
     if (type == btPTE)
         return "textured_plate_temp";
 
+    if (type == bt3DEffect)
+        return "effect_plate_temp";
+
     return "";
 }
 
@@ -471,17 +545,52 @@ static std::string get_bed_temp_1st_layer_key(const BedType type)
     if (type == btPTE)
         return "textured_plate_temp_initial_layer";
 
+    if (type == bt3DEffect)
+        return "effect_plate_temp_initial_layer";
+
     return "";
 }
 
 extern const std::vector<std::string> filament_extruder_override_keys;
+extern bool is_filament_extruder_override_key(const std::string &opt_key);
 
 // for parse extruder_ams_count
 extern std::vector<std::map<int, int>> get_extruder_ams_count(const std::vector<std::string> &strs);
+// Effective AMS nozzle slot: the configured ams_nozzle_idx when an AMS is actually present
+// (extruder_ams_count has a non-zero slot) and a nozzle sits on that slot (extruder_nozzle_slot),
+// otherwise -1 (treat the machine as all fixed nozzles).
+extern int get_effective_ams_nozzle_idx(const ConfigBase &config);
+extern bool is_single_ext_multi_nozzle(const ConfigBase &config);
 extern std::vector<std::string> save_extruder_ams_count_to_string(const std::vector<std::map<int, int>> &extruder_ams_count);
 extern NozzleVolumeType convert_to_nvt_type(const std::string& variant_str);
+extern bool is_nozzle_printable_for_filament(NozzleVolumeType machine_nvt, const std::vector<std::string>& filament_variants, bool variants_are_complete);
+// Convert a bare nozzle flow/volume string ("Standard" / "High Flow" / "TPU High Flow") to enum.
+extern NozzleVolumeType nozzle_volume_type_from_string(const std::string& name);
 extern std::vector<std::map<NozzleVolumeType, int>> get_extruder_nozzle_stats(const std::vector<std::string> & strs);
 extern std::vector<std::string> save_extruder_nozzle_stats_to_string(const std::vector<std::map<NozzleVolumeType, int>> &extruder_nozzle_stats);
+extern NozzleVolumeType legacy_fallback_nozzle_volume_type(NozzleVolumeType nozzle_volume_type);
+extern void split_nozzle_stats_for_export(DynamicPrintConfig &config);
+
+/**
+ * \brief Default volume type of one physical nozzle slot, from the printer's default_nozzle_volume_type
+ *
+ * The length of default_nozzle_volume_type is not the extruder count; read it only through this function
+ * or get_extruder_default_nozzle_volume_type().
+ *
+ * \param config       printer config holding default_nozzle_volume_type, nozzle_diameter and extruder_max_nozzle_count
+ * \param extruder_id  0-based extruder id
+ * \param nozzle_id    0-based physical slot of the extruder
+ * \return Standard for an out-of-range extruder or slot
+ */
+extern NozzleVolumeType get_default_nozzle_volume_type(const ConfigBase &config, int extruder_id, int nozzle_id);
+
+/**
+ * \brief Default volume type of one extruder: its slot defaults collapsed to one type, Hybrid if they differ
+ *
+ * \param config       printer config holding default_nozzle_volume_type, nozzle_diameter and extruder_max_nozzle_count
+ * \param extruder_id  0-based extruder id
+ */
+extern NozzleVolumeType get_extruder_default_nozzle_volume_type(const ConfigBase &config, int extruder_id);
 
 #define CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NAME) \
     template<> const t_config_enum_names& ConfigOptionEnum<NAME>::get_enum_names(); \
@@ -494,6 +603,8 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NoiseType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(FuzzySkinMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(InfillPattern)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(IroningType)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ConformalStagger)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ConformalPole)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SlicingMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportMaterialPattern)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportMaterialStyle)
@@ -506,6 +617,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SLADisplayOrientation)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SLAPillarConnectionMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(BrimType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TimelapseType)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SideScrapeFace)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(BedType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(DraftShield)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ForwardCompatibilitySubstitutionRule)
@@ -516,6 +628,8 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(PerimeterGeneratorType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TopOneWallType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ReduceInfillRetractionMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(FilamentMetalStickiness)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(CounterboreHoleBridgingOption)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ExtruderType)
 #undef CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS
 
 //w12
@@ -606,6 +720,10 @@ public:
     void                normalize_fdm();
     void                normalize_fdm_1();
     
+    // Repair invalid filament extrusion parameters carried by corrupted/legacy project files,
+    // before they propagate NaN into slicing speeds or extrusion amounts.
+    void                repair_invalid_filament_extrusion_parameters();
+
     // Normalize FDM config based on print conditions (single/multi filament, print sequence, etc.)
     // Returns the list of config keys that were changed.
     // @param ori_values: Optional external storage for backup/restore of config values.
@@ -629,6 +747,13 @@ public:
     // handle_legacy() is called internally by set_deserialize().
     void                handle_legacy(t_config_option_key &opt_key, std::string &value) const override
         { PrintConfigDef::handle_legacy(opt_key, value); }
+    void                handle_legacy_composite(const std::map<std::string, std::string> &key_values) override
+        { this->normalize_legacy_print_extruder_id(key_values); }
+
+    // Some H3C / P3C single-extruder process presets were shipped with print_extruder_id = 2 (valid ids start from 1).
+    // Shift the ids so the smallest one becomes 1, only for presets older than 02.09.00.76
+    // or project_settings saved by Studio older than 02.09.01.73. Returns true if modified.
+    bool                normalize_legacy_print_extruder_id(const std::map<std::string, std::string> &key_values);
     //w12
     void                handle_legacy_composite() override
         { PrintConfigDef::handle_legacy_composite(*this); }
@@ -662,7 +787,11 @@ public:
     //int update_values_from_single_to_multi_2(DynamicPrintConfig& multi_config, std::set<std::string>& key_set);
     //int update_values_from_multi_to_single_2(std::set<std::string>& key_set);
 
-    int update_values_from_multi_to_multi_2(const std::vector<std::string>& src_extruder_variants, const std::vector<std::string>& dst_extruder_variants, const DynamicPrintConfig& dst_config, const std::set<std::string>& key_sets);
+    // Map the variant values (e.g. of an object config) from src_extruder_variants to dst_extruder_variants, in place.
+    // Each value is the dst_config value, or the non-nil src value of the same variant name; with several such src values, the min (bools: the first).
+    // A key is removed if dst_config does not have a value for each dst variant.
+    // variant_index: if not empty, for each dst variant the only src index to take the value from, or -1 for none; the variant names are then not used.
+    int update_values_from_multi_to_multi_2(const std::vector<std::string>& src_extruder_variants, const std::vector<std::string>& dst_extruder_variants, const DynamicPrintConfig& dst_config, const std::set<std::string>& key_sets, const std::vector<int>& variant_index = {});
 
 public:
     // query filament
@@ -686,8 +815,58 @@ extern std::set<std::string> empty_options;
 extern std::set<std::string> filament_dev_options;
 
 extern void update_static_print_config_from_dynamic(ConfigBase& config, const DynamicPrintConfig& dest_config, std::vector<int> variant_index, std::set<std::string>& key_set1, int stride = 1);
+// Whether the extruder ids have different values, i.e. multi-extruder; only then the variants need to be matched by id.
+// It only looks at the ids, so a single extruder config with wrong ids (e.g. all 2) is still regarded as single extruder.
+extern bool has_multiple_extruder_ids(const std::vector<int> &ids);
+// For each dst variant, the index of the src variant with the same name, or -1 if none.
+// A missing id (the ids shorter than the variants) is regarded as 1.
+// With match_id, the extruder id must also be the same.
+// Without match_id, the src variant of extruder preferred_src_id is preferred, otherwise the first one with the name.
+extern std::vector<int> compute_variant_index_by_name(const std::vector<std::string> &src_variants,
+                                                      const std::vector<int>         &src_ids,
+                                                      const std::vector<std::string> &dst_variants,
+                                                      const std::vector<int>         &dst_ids,
+                                                      bool                            match_id,
+                                                      int                             preferred_src_id = 1);
+// Return the default machine row for each value of this override, preserving the input indices.
+extern std::vector<int> filament_override_default_indices(const std::string &opt_key, size_t row_count,
+                                                         const DynamicPrintConfig &config, const std::vector<int> &filament_map_indices);
+// f_map_indices contains one 0-based default machine index per filament
+// (filament_map_2). Expanded overrides resolve any additional variant rows here.
 extern void compute_filament_override_value(const std::string& opt_key, const ConfigOption *opt_old_machine, const ConfigOption *opt_new_machine, const ConfigOption *opt_new_filament, const DynamicPrintConfig& new_full_config,
     t_config_option_keys& diff_keys, DynamicPrintConfig& filament_overrides, std::vector<int>& f_map_indices);
+// A filament override stored once per filament is spread across that filament's variant slots
+// so later lookups by filament_extruder_variant hit the value the user edited.
+extern void align_filament_variant_overrides(DynamicPrintConfig &config);
+
+// Length check for a project config that contains extruder_variant_list.
+// filament_extruder_variant must have the same length as filament_self_index and be at least
+// as long as filament_colour. A missing filament_self_index counts as one entry per filament_colour.
+// A missing filament_extruder_variant counts as length 0. A config with no extruder_variant_list passes.
+// The config is not modified.
+extern bool filament_variant_lengths_valid(const DynamicPrintConfig &config);
+
+// The P index in "M106 P<index>" is a fixed product convention: the standard
+// auxiliary part cooling fan is always P2, the optional one (fan box) is always P10.
+static constexpr int AUX_FAN_STANDARD_GCODE_INDEX = 2;
+static constexpr int AUX_FAN_OPTIONAL_GCODE_INDEX = 10;
+
+// One auxiliary part cooling fan of the current machine.
+// Whether a machine has the optional fan, and whether that fan can be driven
+// separately, is declared by "sync_auxiliary_fan_to_second_fan" and
+// "aux_fan_independent_control". Which physical side each fan sits on is purely
+// a GUI concern, see "aux_fan_standard_side".
+struct AuxFanSlot
+{
+    bool optional;    // false: the standard fan (P2), true: the optional fan (P10)
+    int  gcode_index; // the P index used in "M106 P<index>"
+    // When false, this slot mirrors the speed computed for the standard fan
+    // instead of reading its own filament settings.
+    bool independent;
+};
+
+// Returns the auxiliary fans of this machine, the standard one always first.
+extern std::vector<AuxFanSlot> collect_aux_fan_slots(const ConfigBase &config);
 
 void handle_legacy_sla(DynamicPrintConfig &config);
 
@@ -935,6 +1114,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInt,                 raft_layers))
     ((ConfigOptionEnum<SeamPosition>,  seam_position))
     ((ConfigOptionBool,                seam_placement_away_from_overhangs))
+    ((ConfigOptionFloat,               seam_embedded_headroom))
     ((ConfigOptionFloat,               slice_closing_radius))
     ((ConfigOptionEnum<SlicingMode>,   slicing_mode))
     ((ConfigOptionBool,                enable_support))
@@ -996,6 +1176,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,              tree_support_branch_diameter))
     ((ConfigOptionFloat,              tree_support_branch_angle))
     ((ConfigOptionFloat,              tree_support_branch_diameter_angle))
+    ((ConfigOptionFloat,              tree_support_tip_diameter))
     ((ConfigOptionInt,                tree_support_wall_count))
     ((ConfigOptionBool,               detect_narrow_internal_solid_infill))
     ((ConfigOptionBool,               detect_floating_vertical_shell))
@@ -1018,7 +1199,6 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,               role_base_wipe_speed))
     ((ConfigOptionBool,               precise_z_height)) // QDS
 
-    ((ConfigOptionBool, interlocking_beam))
     ((ConfigOptionFloat,interlocking_beam_width))
     ((ConfigOptionFloat,interlocking_orientation))
     ((ConfigOptionInt,  interlocking_beam_layer_count))
@@ -1036,6 +1216,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat, bottom_shell_thickness))
     ((ConfigOptionFloat, bridge_angle))
     ((ConfigOptionFloat, bridge_flow))
+    ((ConfigOptionEnum<CounterboreHoleBridgingOption>, counterbore_hole_bridging))
     ((ConfigOptionFloatsNullable, overhang_totally_speed))
     ((ConfigOptionFloatsNullable, bridge_speed))
     ((ConfigOptionEnum<EnsureVerticalThicknessLevel>, ensure_vertical_shell_thickness))
@@ -1045,6 +1226,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionPercent, top_surface_density))
     ((ConfigOptionPercent, bottom_surface_density))
     ((ConfigOptionEnum<InfillPattern>, internal_solid_infill_pattern))
+    ((ConfigOptionEnum<InfillPattern>, sub_top_surface_pattern))
     ((ConfigOptionFloat, outer_wall_line_width))
     ((ConfigOptionFloatsNullable, outer_wall_speed))
     ((ConfigOptionFloat, infill_direction))
@@ -1060,6 +1242,13 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat, infill_lock_depth))
     ((ConfigOptionFloat, skin_infill_depth))
     ((ConfigOptionEnum<InfillPattern>, sparse_infill_pattern))
+    ((ConfigOptionBool, conformal_infill))
+    ((ConfigOptionEnum<ConformalStagger>, conformal_stagger))
+    ((ConfigOptionInt, conformal_link_keep_layers))
+    ((ConfigOptionInt, conformal_link_flip_layers))
+    ((ConfigOptionEnum<ConformalPole>, conformal_pole))
+    ((ConfigOptionInt, conformal_ray_count))
+    ((ConfigOptionFloat, conformal_hub_radius))
     ((ConfigOptionEnum<InfillPattern>, locked_skin_infill_pattern))
     ((ConfigOptionEnum<InfillPattern>, locked_skeleton_infill_pattern))
     ((ConfigOptionEnum<FuzzySkinType>, fuzzy_skin))
@@ -1097,6 +1286,12 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatsNullable, inner_wall_speed))
     // Total number of perimeters.
     ((ConfigOptionInt, wall_loops))
+    // Modifier-only: apply this modifier for m layers, then skip it for n layers.
+    ((ConfigOptionBool, periodic_modifier))
+    ((ConfigOptionInt, periodic_modifier_skip_layers))
+    ((ConfigOptionInt, periodic_modifier_apply_layers))
+    // Modifier-only: do not apply this volume's internal infill overrides.
+    ((ConfigOptionBool, modifier_ignore_infill))
     ((ConfigOptionFloat, minimum_sparse_infill_area))
     ((ConfigOptionInt, solid_infill_filament))
     ((ConfigOptionFloat, internal_solid_infill_line_width))
@@ -1112,6 +1307,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatsOrPercentsNullable, vertical_shell_speed))
     ((ConfigOptionInt, top_color_penetration_layers))
     ((ConfigOptionInt, bottom_color_penetration_layers))
+    ((ConfigOptionBool, cross_part_color_penetration))
     ((ConfigOptionBool, infill_instead_top_bottom_surfaces))
     ((ConfigOptionEnum<WallSequence>, wall_sequence))
     //QDS
@@ -1148,11 +1344,34 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                 seam_slope_inner_walls))
     ((ConfigOptionBool,                 embedding_wall_into_infill))
     ((ConfigOptionBool,                 alternate_extra_wall))
+    ((ConfigOptionBool,                 interlocking_beam))
     //w16 //y58
     ((ConfigOptionBools,                 resonance_avoidance))
     ((ConfigOptionFloatsNullable,       min_resonance_avoidance_speed))
     ((ConfigOptionFloatsNullable,       max_resonance_avoidance_speed))
 )
+
+// Effective wall loop count for a layer. Spiral vase ignores alternate_extra_wall.
+inline int effective_wall_loops(const PrintRegionConfig &cfg, int layer_id, bool spiral_vase)
+{
+    int loops = cfg.wall_loops.value;
+    if (cfg.alternate_extra_wall.value && (layer_id % 2 == 1) && !spiral_vase)
+        ++loops;
+    return loops;
+}
+
+// Whether a periodic modifier should overlay this layer. Disabled modifiers are always "active"
+// so callers can write: cfg.periodic_modifier && !periodic_modifier_active(cfg, layer_id).
+inline bool periodic_modifier_active(const PrintRegionConfig &cfg, int layer_id)
+{
+    if (!cfg.periodic_modifier.value || cfg.periodic_modifier_apply_layers.value < 1 || layer_id < 0)
+        return true;
+    const int m = cfg.periodic_modifier_apply_layers.value;
+    int n = cfg.periodic_modifier_skip_layers.value;
+    if (n < 0)
+        n = 0;
+    return (layer_id % (m + n)) < m;
+}
 
 PRINT_CONFIG_CLASS_DEFINE(
     MachineEnvelopeConfig,
@@ -1214,9 +1433,12 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionStrings,             filament_colour))
     ((ConfigOptionStrings,             filament_vendor))
     ((ConfigOptionBools,               filament_is_support))
+    ((ConfigOptionBools,               filament_idle_travel_cooling_enabled))
+    ((ConfigOptionBools,               filament_pre_heating_enabled))
     ((ConfigOptionBools,               filament_is_mixed))
     ((ConfigOptionStrings,             filament_mixed_components))
     ((ConfigOptionStrings,             filament_mixed_sublayer_ratios))
+    ((ConfigOptionStrings,             filament_prime_tower_speed_factor_curve))
     ((ConfigOptionBools,               filament_mixed_gradient))
     ((ConfigOptionStrings,             filament_mixed_gradient_range))
     ((ConfigOptionStrings,             filament_mixed_gradient_curve))
@@ -1234,6 +1456,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionString,              filament_notes))
     ((ConfigOptionStrings,             default_filament_colour))
     ((ConfigOptionInts,                temperature_vitrification))  //QDS
+    ((ConfigOptionInts,                fins_extrude_safe_temp))  //QDS: per-filament safe temp for hotend fin extrusion, exposed to gcode
     ((ConfigOptionFloatsNullable,      filament_ramming_travel_time))  //QDS
     ((ConfigOptionIntsNullable,        filament_pre_cooling_temperature))// QDS
     ((ConfigOptionFloatsNullable,      filament_max_volumetric_speed))
@@ -1253,10 +1476,19 @@ PRINT_CONFIG_CLASS_DEFINE(
     //((ConfigOptionInts,                filament_extruder_id))
     ((ConfigOptionStrings,             filament_extruder_variant))
     ((ConfigOptionInts,                filament_self_index))
+    // Per-filament explicitly selected nozzle diameter. Empty means not selected.
+    ((ConfigOptionStrings,             filament_diameter_map))
     ((ConfigOptionInts,                print_extruder_id))
     ((ConfigOptionStrings,             print_extruder_variant))
     ((ConfigOptionFloat,               machine_load_filament_time))
     ((ConfigOptionFloat,               machine_unload_filament_time))
+    ((ConfigOptionFloat,               ams_filament_load_time_ams))
+    ((ConfigOptionFloat,               ams_filament_load_time_ams_lite))
+    ((ConfigOptionFloat,               ams_filament_load_time_n3f_s))
+    ((ConfigOptionFloat,               ams_filament_unload_time_ams))
+    ((ConfigOptionFloat,               ams_filament_unload_time_ams_lite))
+    ((ConfigOptionFloat,               ams_filament_unload_time_n3f_s))
+    ((ConfigOptionInt,                 default_ams_type))
     ((ConfigOptionFloat,               machine_switch_extruder_time))
     ((ConfigOptionFloat,               machine_hotend_change_time))
     ((ConfigOptionBool,                group_algo_with_time))
@@ -1266,7 +1498,10 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionEnum<BedTempFormula>, bed_temperature_formula))
     ((ConfigOptionInts,                physical_extruder_map))
     ((ConfigOptionFloatsNullable,      hotend_cooling_rate))
+    ((ConfigOptionFloatsNullable,      hotend_cooling_rate_on_rack))
     ((ConfigOptionFloatsNullable,      hotend_heating_rate))
+    // Idle floor in C. Negative means no extra floor.
+    ((ConfigOptionFloats,              min_temperature_when_ec))
     ((ConfigOptionIntsNullable,        nozzle_flush_dataset))
     ((ConfigOptionFloats,              filament_minimal_purge_on_wipe_tower))
     ((ConfigOptionFloatsNullable,      filament_flush_volumetric_speed))
@@ -1303,6 +1538,8 @@ PRINT_CONFIG_CLASS_DEFINE(
     // QDS
     ((ConfigOptionEnumsGenericNullable,z_hop_types))
     ((ConfigOptionFloatsNullable,      filament_retract_length_nc))
+    ((ConfigOptionFloatsNullable,      filament_retract_length_toolchange))
+    ((ConfigOptionFloatsNullable,      filament_retract_restart_extra_toolchange))
     ((ConfigOptionFloatsNullable,      retract_restart_extra))
     ((ConfigOptionFloatsNullable,      retract_restart_extra_toolchange))
     ((ConfigOptionFloatsNullable,      retraction_speed))
@@ -1322,9 +1559,15 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionString,              machine_pause_gcode))
     ((ConfigOptionString,              template_custom_gcode))
     //QDS
-    ((ConfigOptionEnumsGenericNullable,nozzle_type))
     ((ConfigOptionEnum<PrinterStructure>,printer_structure))
+    ((ConfigOptionPoint,               default_wipe_tower_pos))
     ((ConfigOptionBool,                auxiliary_fan))
+    ((ConfigOptionBool,                sync_auxiliary_fan_to_second_fan))
+    // The machine has an optional second auxiliary fan (P10) that can be driven
+    // separately from the standard one (P2).
+    ((ConfigOptionBool,                aux_fan_independent_control))
+    // Physical side of the standard auxiliary fan. Only used to title the GUI groups.
+    ((ConfigOptionEnum<FanDirection>,  aux_fan_standard_side))
     ((ConfigOptionEnum<FanDirection>,fan_direction))
     ((ConfigOptionBool,                support_chamber_temp_control))
     //y58
@@ -1333,6 +1576,8 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                support_cooling_filter))
     ((ConfigOptionBool,                cooling_filter_enabled))
     ((ConfigOptionIntsNullable,        extruder_max_nozzle_count))
+    ((ConfigOptionInts,                ams_nozzle_idx))
+    ((ConfigOptionBool,                handle_hotend_as_extruder))
     ((ConfigOptionBool,                support_fast_purge_mode))
     ((ConfigOptionBool,                accel_to_decel_enable))
     ((ConfigOptionPercent,             accel_to_decel_factor))
@@ -1340,6 +1585,16 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionEnumsGeneric,        nozzle_volume_type))
     ((ConfigOptionStrings,             extruder_ams_count))
     ((ConfigOptionStrings,             extruder_nozzle_stats))
+    // Per-slot nozzle description consumed by the grouping backend: extruder_nozzle_count = nozzle
+    // count per extruder; extruder_nozzle_volume_type = flat per-slot volume types in physical order;
+    // extruder_nozzle_diameter = flat per-slot diameters (future mixed-diameter nozzles; falls back to
+    // nozzle_diameter when absent).
+    ((ConfigOptionInts,                extruder_nozzle_count))
+    ((ConfigOptionEnumsGeneric,        extruder_nozzle_volume_type))
+    ((ConfigOptionFloats,              extruder_nozzle_diameter))
+    // Physical slot index per installed nozzle; lets group_id stay equal to the physical slot even with
+    // empty slots (falls back to dense ordering when absent).
+    ((ConfigOptionInts,                extruder_nozzle_slot))
     ((ConfigOptionBool,                enable_filament_dynamic_map))
     ((ConfigOptionBool,                has_filament_switcher))
     ((ConfigOptionEnum<PrimeVolumeMode>,prime_volume_mode))
@@ -1380,8 +1635,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
 
     //QDS
     ((ConfigOptionInts,               additional_cooling_fan_speed))
-    //w13
-    ((ConfigOptionInts,               additional_cooling_fan_speed_unseal))
+    ((ConfigOptionInts,               optional_cooling_fan_speed))
     ((ConfigOptionBool,               reduce_crossing_wall))
     ((ConfigOptionBool,               z_direction_outwall_speed_continuous))
     ((ConfigOptionFloatOrPercent,     max_travel_detour_distance))
@@ -1390,6 +1644,8 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionPointsGroups,       extruder_printable_area))
     //QDS: add bed_exclude_area
     ((ConfigOptionPoints,             bed_exclude_area))
+    // Nested heat-soak zones on bed (inner rectangle first).
+    ((ConfigOptionPoints,             bed_heat_soak_area))
     ((ConfigOptionPoints,             head_wrap_detect_zone))
     // QDS
     ((ConfigOptionString,             bed_custom_texture))
@@ -1400,11 +1656,13 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionInts,               eng_plate_temp))
     ((ConfigOptionInts,               hot_plate_temp)) // hot is short for high temperature
     ((ConfigOptionInts,               textured_plate_temp))
+    ((ConfigOptionInts,               effect_plate_temp))
     ((ConfigOptionInts,               supertack_plate_temp_initial_layer))
     ((ConfigOptionInts,               cool_plate_temp_initial_layer))
     ((ConfigOptionInts,               eng_plate_temp_initial_layer))
     ((ConfigOptionInts,               hot_plate_temp_initial_layer)) // hot is short for high temperature
     ((ConfigOptionInts,               textured_plate_temp_initial_layer))
+    ((ConfigOptionInts,               effect_plate_temp_initial_layer))
     ((ConfigOptionBools,              enable_overhang_bridge_fan))
     ((ConfigOptionInts,               overhang_fan_speed))
     ((ConfigOptionInts,               ironing_fan_speed))
@@ -1429,10 +1687,13 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionInts,               during_print_exhaust_fan_speed))
     ((ConfigOptionInts,               complete_print_exhaust_fan_speed))
     ((ConfigOptionInts,               close_additional_fan_first_x_layers))
+    ((ConfigOptionInts,               close_optional_fan_first_x_layers))
     ((ConfigOptionInts,               additional_fan_full_speed_layer))
+    ((ConfigOptionInts,               optional_fan_full_speed_layer))
     ((ConfigOptionInts,               close_fan_the_first_x_layers))
     ((ConfigOptionInts,               first_x_layer_part_fan_speed))
     ((ConfigOptionFloats,             first_x_layer_fan_speed))
+    ((ConfigOptionFloats,             first_x_layer_optional_fan_speed))
     ((ConfigOptionEnum<DraftShield>,  draft_shield))
     ((ConfigOptionFloat,              extruder_clearance_height_to_rod))//QDS
     ((ConfigOptionFloat,              extruder_clearance_height_to_lid))//QDS
@@ -1447,6 +1708,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionFloatsNullable,     outer_wall_acceleration))
     ((ConfigOptionFloatsNullable,     initial_layer_acceleration))
     ((ConfigOptionFloat,              initial_layer_line_width))
+    ((ConfigOptionFloat,              initial_layer_infill_line_width))    
     ((ConfigOptionFloat,              initial_layer_print_height))
     ((ConfigOptionFloatsNullable,     initial_layer_speed))
     //QDS
@@ -1503,11 +1765,29 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionFloat,              wipe_tower_rotation_angle))
     ((ConfigOptionFloat,              prime_tower_brim_width))
     ((ConfigOptionFloat,              prime_tower_max_speed))
+    ((ConfigOptionFloat,              prime_tower_feedrate_factor))
+    ((ConfigOptionPercent,            prime_tower_tail_speed_factor))
+    ((ConfigOptionFloat,              prime_tower_tail_slowdown_volume))
+    ((ConfigOptionFloat,              prime_tower_acceleration))
+    ((ConfigOptionFloat,              prime_tower_line_width))
+    ((ConfigOptionFloat,              prime_tower_ramming_line_width))
+    ((ConfigOptionFloat,              prime_tower_wipe_speed))
+    ((ConfigOptionFloat,              prime_tower_wipe_distance))
     ((ConfigOptionFloat,              prime_tower_extra_rib_length))
     ((ConfigOptionFloat,              prime_tower_rib_width))
     ((ConfigOptionPercent,            prime_tower_infill_gap))
     ((ConfigOptionBool,               prime_tower_skip_points))
     ((ConfigOptionBool,               prime_tower_flat_ironing))
+    ((ConfigOptionBool,               prime_tower_line_ironing))
+    ((ConfigOptionFloat,              prime_tower_ironing_speed))
+    ((ConfigOptionBool,               prime_tower_side_scrape))
+    ((ConfigOptionEnum<SideScrapeFace>, prime_tower_side_scrape_face))
+    ((ConfigOptionFloat,              prime_tower_side_scrape_length))
+    ((ConfigOptionFloat,              prime_tower_side_scrape_height))
+    ((ConfigOptionFloat,              prime_tower_side_scrape_speed))
+    ((ConfigOptionFloat,              prime_tower_side_scrape_wall_gap))
+    ((ConfigOptionFloat,              prime_tower_side_scrape_point_spacing))
+    ((ConfigOptionFloat,              prime_tower_side_scrape_along_length))
     ((ConfigOptionBool,               prime_tower_rib_wall))
     ((ConfigOptionBool,               prime_tower_fillet_wall))
     //((ConfigOptionFloat,              wipe_tower_bridging))
@@ -1524,6 +1804,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionFloatsNullable,     nozzle_volume))
     ((ConfigOptionPoints,             start_end_points))
     ((ConfigOptionEnum<TimelapseType>,    timelapse_type))
+    ((ConfigOptionBool,               farthest_point_timelapse))
     ((ConfigOptionFloat,              default_jerk))
     ((ConfigOptionFloat,              outer_wall_jerk))
     ((ConfigOptionFloat,              inner_wall_jerk))
@@ -1564,15 +1845,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionFloats,             filament_tower_interface_purge_volume))
     ((ConfigOptionInts,               filament_tower_interface_print_temp))
     ((ConfigOptionBool,               enable_tower_interface_features))
-    //y61
-    ((ConfigOptionString,             box_id))
-    ((ConfigOptionBool,               is_support_timelapse))
-    //y65
-    ((ConfigOptionBool,                is_support_multi_box))
-    //y76
-    ((ConfigOptionBool,                is_support_polar_cooler))
-    //y84
-    ((ConfigOptionBool,                is_support_bed_leveling_force)))
+)
 
 // This object is mapped to Perl as Slic3r::Config::Full.
 PRINT_CONFIG_CLASS_DERIVED_DEFINE0(
@@ -1871,8 +2144,18 @@ Points get_bed_shape(const DynamicPrintConfig &cfg, bool use_share = true);
 Points get_bed_shape(const PrintConfig &cfg, bool use_share = false);
 Points get_bed_shape(const SLAPrinterConfig &cfg);
 Slic3r::Polygon get_bed_shape_with_excluded_area(const PrintConfig& cfg, bool use_share = false);
+class Flow;
 bool has_skirt(const ConfigBase& cfg);
+// Distance from an object outline to the outer edge of its per-object skirt.
+// Prefer the Flow overload whenever a Print is available: it uses the real skirt flow.
+// The filament_ids overload is for callers that only have a config (arrange): it infers the flow
+// from the config and, like Print::skirt_flow(), keeps the widest spacing among the filaments in
+// use, so the estimate is never smaller than what slicing will extrude.
+// The config-only overload cannot know which filaments are in use and only looks at the dedicated
+// skirt filament, so it may underestimate on mixed-diameter setups.
 float get_real_skirt_dist(const ConfigBase& cfg);
+float get_real_skirt_dist(const ConfigBase& cfg, const Flow &flow);
+float get_real_skirt_dist(const ConfigBase& cfg, const std::vector<unsigned int> &filament_ids);
 
 // ModelConfig is a wrapper around DynamicPrintConfig with an addition of a timestamp.
 // Each change of ModelConfig is tracked by assigning a new timestamp from a global counter.
@@ -1952,7 +2235,6 @@ public:
     // from the timestmap of the object at the top of the Undo / Redo stack.
     virtual uint64_t    timestamp() const throw() { return m_timestamp; }
     bool                timestamp_matches(const ModelConfig &rhs) const throw() { return m_timestamp == rhs.m_timestamp; }
-    // Not thread safe! Should not be called from other than the main thread!
     void                touch() { m_timestamp = ++ s_last_timestamp; }
     bool operator==(const ModelConfig &other) const {
         return m_data == other.m_data;
@@ -1965,7 +2247,9 @@ private:
     uint64_t                    m_timestamp { 1 };
     DynamicPrintConfig          m_data;
 
-    static uint64_t             s_last_timestamp;
+    // Atomic because touch() is reached from a worker thread: a cut copies each source volume's
+    // config onto the volumes of its own private clone.
+    static std::atomic<uint64_t> s_last_timestamp;
 };
 
 // const std::vector<double> &fv_matrix:  origin matrix from json
@@ -1997,7 +2281,157 @@ static void set_flush_volumes_matrix(std::vector<T> &out_matrix, const std::vect
 
 size_t get_extruder_index(const GCodeConfig& config, unsigned int filament_id);
 
-// ¥”GCode Config÷–µ˜”√ª˘¥°µƒ≤Œ ˝idx≤È’“∑Ω∑®
+// True when the flat per-slot diameter list is the authoritative diameter source. Single-extruder
+// multi-nozzle machines retain their historical non-empty-list behavior; multi-extruder machines require
+// at least one multi-slot extruder and a list covering every installed slot.
+bool has_authoritative_per_slot_nozzle_diameters(
+    bool handle_hotend_as_extruder, const std::vector<int> &slot_counts,
+    const std::vector<double> &slot_diameters);
+
+// The project-level gate of the multi-nozzle-diameter flow (multi_nozzle_diameter_mode). Every query
+// that could make a path behave as multi-diameter goes through it, so a project with the mode off slices
+// and presents exactly as it did before multi-diameter printing existed. Missing option means off.
+bool multi_nozzle_diameter_mode_enabled(const ConfigOptionResolver &config);
+
+// printer_variant of the system printer multi-diameter mode slices against.
+inline constexpr const char *canonical_multi_nozzle_printer_variant() { return "0.4"; }
+
+// printer_variant used when leaving multi-diameter with no restorable return point.
+inline constexpr const char *default_single_nozzle_printer_variant() { return "0.4"; }
+
+// Whether a nozzle of this (diameter, flow) is a product that exists at all: E3D high flow only
+// comes in 0.4 and 0.6, and 0.2 comes as Standard only.
+//
+// A printer preset's extruder_variant_list is its list of *parameter* variants, not of nozzles that
+// can be fitted: a 0.2 preset carries a high-flow variant so the profile set stays complete, though
+// no such nozzle is made. Menus built from that list have to drop these combinations rather than
+// offer them greyed -- "greyed" has to keep meaning "you could have this but do not" -- and a slot
+// that ends up holding one has to be corrected, since nothing the user does can satisfy it.
+inline bool nozzle_variant_exists(const std::string &diameter, NozzleVolumeType volume_type)
+{
+    if (volume_type == NozzleVolumeType::nvtE3DHighFlow && diameter != "0.4" && diameter != "0.6")
+        return false;
+    if (diameter == "0.2" && volume_type != NozzleVolumeType::nvtStandard)
+        return false;
+    return true;
+}
+
+// Values of the process option process_nozzle_diameter_mode: the multi-diameter mode a user/project process
+// preset was saved in. System presets and presets saved before the option existed carry an empty value.
+inline constexpr const char *process_nozzle_diameter_mode_single() { return "single"; }
+inline constexpr const char *process_nozzle_diameter_mode_multi() { return "multi"; }
+
+// The process_nozzle_diameter_mode value of a process config, empty when missing.
+std::string process_nozzle_diameter_mode_tag(const ConfigBase &config);
+
+// Values of the printer option printer_nozzle_diameter_mode: the multi-diameter mode a user/project printer
+// preset was saved in. System presets and presets saved before the option existed carry an empty value.
+inline constexpr const char *printer_nozzle_diameter_mode_single() { return "single"; }
+inline constexpr const char *printer_nozzle_diameter_mode_multi() { return "multi"; }
+
+// The printer_nozzle_diameter_mode value of a printer config, empty when missing.
+std::string printer_nozzle_diameter_mode_tag(const ConfigBase &config);
+
+// Whether the printer model has a rule set in resources/info/multi_nozzle_rules.json. The table is the list
+// of models that offer multi-diameter mode: a model without one never enters it.
+bool supports_multi_nozzle_diameter_mode(const ConfigBase &config);
+
+// Multi-diameter tuning. All nozzle diameters share one machine/process preset, so these values do not come
+// from the presets: they come from the printer model's rule set in resources/info/multi_nozzle_rules.json, and
+// slicing resolves the effective value per filament. A diameter the rule set has no entry for keeps the preset
+// value, so non-standard/custom nozzles are not silently mistuned. Each lookup throws when the model has no
+// rule set: only a model that offers multi-diameter mode reaches these.
+double multi_nozzle_retraction_length(const ConfigBase &config, double nozzle_diameter, ExtruderType extruder_type, double preset_value);
+double multi_nozzle_ironing_inset(const ConfigBase &config, double nozzle_diameter, double preset_value);
+int    multi_nozzle_wall_loops(const ConfigBase &config, double nozzle_diameter, int preset_value);
+int    multi_nozzle_top_shell_layers(const ConfigBase &config, double nozzle_diameter, int preset_value);
+double multi_nozzle_top_shell_thickness(const ConfigBase &config, double nozzle_diameter, double preset_value);
+int    multi_nozzle_bottom_shell_layers(const ConfigBase &config, double nozzle_diameter, int preset_value);
+double multi_nozzle_bottom_shell_thickness(const ConfigBase &config, double nozzle_diameter, double preset_value);
+int    multi_nozzle_top_color_penetration_layers(const ConfigBase &config, double nozzle_diameter, int preset_value);
+int    multi_nozzle_bottom_color_penetration_layers(const ConfigBase &config, double nozzle_diameter, int preset_value);
+double multi_nozzle_support_top_z_distance(const ConfigBase &config, double nozzle_diameter, double preset_value);
+double multi_nozzle_support_bottom_z_distance(const ConfigBase &config, double nozzle_diameter, double preset_value);
+
+// Project-level override of the multi-diameter support z gaps, -1 is auto. Never written into the process preset.
+inline constexpr const char *project_support_top_z_distance_key    = "project_support_top_z_distance";
+inline constexpr const char *project_support_bottom_z_distance_key = "project_support_bottom_z_distance";
+// Project key paired with support_top_z_distance / support_bottom_z_distance, nullptr for any other key.
+const char *project_support_z_distance_key(const std::string &opt_key);
+// User gap for the paired preset key: >= 0 when set, -1 for auto or when the key is missing.
+double project_support_z_distance(const ConfigOptionResolver &config, const std::string &opt_key);
+
+// Options shown as "Auto" while multi_nozzle_diameter_mode is on: their preset value is not editable there
+// and slicing resolves them per nozzle diameter. Accepts both "key" and "key#idx".
+bool is_multi_nozzle_auto_option(const std::string &opt_key);
+
+// Multi-diameter prime tower values, from the same rule set as the other multi_nozzle_* lookups: the
+// process preset is not editable per nozzle, and slicing applies the value for the filament's nozzle.
+// Unknown diameters keep preset_value. A line width of 0 keeps the width derived from the diameter, and a
+// ramming line width of 0 keeps the built-in diameter table.
+double multi_nozzle_prime_tower_line_width(const ConfigBase &config, double nozzle_diameter, double preset_value);
+double multi_nozzle_prime_tower_ramming_line_width(const ConfigBase &config, double nozzle_diameter, double preset_value);
+double multi_nozzle_prime_tower_feedrate_factor(const ConfigBase &config, double nozzle_diameter, double preset_value);
+
+// Single-extruder multi-nozzle machines (handle_hotend_as_extruder) author wide first-layer line widths on their
+// process presets, and multi-diameter mode scales an authored width by the nozzle ratio, which carries those widths
+// far too wide on the large nozzles. While multi-diameter mode is on for such a machine, the system process presets
+// hold multi_nozzle_initial_layer_line_width for these keys, a width authored for the 0.4 nozzle the process preset
+// sits on.
+inline constexpr double multi_nozzle_initial_layer_line_width = 0.42;
+inline constexpr std::array<const char *, 2> multi_nozzle_initial_layer_line_width_keys {
+    "initial_layer_line_width", "initial_layer_infill_line_width" };
+bool uses_multi_nozzle_initial_layer_line_width(const ConfigBase &printer_config, bool multi_nozzle_diameter_mode);
+
+// Whether the printer offers more than one nozzle diameter to pick from. This is the machine capability,
+// not what a print uses: with a single diameter available nothing downstream may behave as multi-diameter.
+// Always false while multi_nozzle_diameter_mode is off.
+bool has_multiple_configured_nozzle_diameters(const ConfigBase &config);
+
+// Copy the common physical-component nozzle diameter into every valid mixed virtual slot.
+// Invalid, nested, incomplete, or mixed-diameter slots are cleared.
+void sync_mixed_filament_nozzle_diameters(DynamicPrintConfig &config);
+
+// Fill every physical filament slot with a deterministic nozzle diameter when multiple configured
+// diameters are active, then synchronize mixed virtual slots from their components.
+// Existing valid physical selections are preserved.
+bool complete_filament_nozzle_diameter_selections(
+    DynamicPrintConfig &config, const std::vector<std::string> &supported_diameters);
+
+// Resolve the nozzle diameter used for slicing a 1-based filament id. An explicit per-filament
+// selection takes precedence; otherwise preserve the historical direct nozzle_diameter lookup.
+// filament_map only controls routing and must not affect slicing geometry.
+// filament_id 0 means "unknown" and falls back to the first extruder's nozzle.
+float nozzle_diameter_for_filament(const ConfigBase &config, unsigned int filament_id);
+float nozzle_diameter_for_filament(const PrintConfig &config, unsigned int filament_id);
+
+// Layer height the pre-slice wipe-tower footprint estimate must divide volume by.
+// In multi-diameter mode the object grid may be finer than the authored layer_height; when any of
+// the given 1-based filaments cannot merge those steps back up, the estimate uses the fine grid
+// height so PartPlate's preview box and Print::wipe_tower_data() stay in agreement.
+double wipe_tower_estimate_layer_height(const ConfigBase &config, const std::vector<int> &filaments);
+
+// Diameter the user selected to switch the machine/process preset (printer_variant).
+// Layer-height validation must use this value, not the smallest installed mixed-diameter slot.
+// Read from DynamicPrintConfig (full_print_config); printer_variant is not a PrintConfig member.
+double primary_nozzle_diameter(const ConfigBase &config);
+
+// Diameter the object layer grid is anchored to: always 0.2 in multi-diameter mode, regardless of whether
+// the rack currently carries a 0.2. This is a separate
+// concept from primary_nozzle_diameter() - the preset supplies the authored values (line widths, speeds,
+// layer height), the grid anchor supplies their resolution - and the two only coincide when the preset
+// already sits on the 0.2 nozzle. Every band count is a ratio against this value, so it must be the
+// same value SlicingParameters divided the preset layer height by. Equals primary_nozzle_diameter() while
+// multi_nozzle_diameter_mode is off, keeping single-diameter slicing bit-identical.
+double layer_grid_nozzle_diameter(const ConfigBase &config);
+
+// How many object layers the preset's authored layer height is cut into, i.e.
+// round(primary_nozzle_diameter / layer_grid_nozzle_diameter). A 0.4 preset slices 0.2mm layers as
+// 2 x 0.1mm whether or not the rack carries a 0.2, so the coarse nozzle keeps the preset's speeds and line widths
+// while the grid still resolves what the 0.2 can print. Always 1 without multi-diameter mode.
+int layer_grid_subdivision(const ConfigBase &config);
+
+// ‰ªéGCode Config‰∏≠Ë∞ÉÁî®Âü∫Á°ÄÁöÑÂèÇÊï∞idxÊü•ÊâæÊñπÊ≥ï
 size_t get_process_config_idx(const GCodeConfig &config, unsigned int filament_id);
 size_t get_filament_config_idx(const GCodeConfig& config, unsigned int filament_id);
 

@@ -2547,6 +2547,9 @@ protected:
     virtual void                    handle_legacy(t_config_option_key &/*opt_key*/, std::string &/*value*/) const {}
     //w12
     virtual void                    handle_legacy_composite() {}
+    // Fix legacy values that depend on several keys or on file metadata (version, name, inherits).
+    // handle_legacy_composite() is called once at the end of load_from_json() and load_string_map().
+    virtual void                    handle_legacy_composite(const std::map<std::string, std::string> &/*key_values*/) {}
 
 public:
 	using ConfigOptionResolver::option;

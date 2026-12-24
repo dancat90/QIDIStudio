@@ -24,7 +24,6 @@
 #include <algorithm>
 #include <type_traits>
 
-#include <boost/log/trivial.hpp>
 #include <boost/nowide/cstdio.hpp>
 #include <boost/predef/other/endian.h>
 
@@ -32,6 +31,7 @@
 #include <Eigen/Dense>
 
 #include <assert.h>
+#include "libslic3r/Log.hpp"
 
 namespace Slic3r {
 
@@ -49,14 +49,31 @@ static void fill_initial_stats(const indexed_triangle_set &its, TriangleMeshStat
     out.volume              = its_volume(its);
     update_bounding_box(its, out);
 
-    const std::vector<Vec3i> face_neighbors = its_face_neighbors(its);
-    out.number_of_parts = its_number_of_patches(its, face_neighbors);
-
-    const auto nm_stats       = its_edge_diagnostics(its);
+    std::vector<Vec3i> face_neighbors;
+    const auto         nm_stats = its_quick_diagnostics(its, &face_neighbors);
+    out.number_of_parts         = static_cast<int>(its_number_of_patches(its, face_neighbors));
     assert(nm_stats.open_edges <= INT_MAX && nm_stats.non_manifold_edges <= INT_MAX && nm_stats.non_manifold_vertices <= INT_MAX);
     out.open_edges            = static_cast<int>(nm_stats.open_edges);
     out.non_manifold_edges    = static_cast<int>(nm_stats.non_manifold_edges);
     out.non_manifold_vertices = static_cast<int>(nm_stats.non_manifold_vertices);
+    out.has_reversed_faces    = nm_stats.has_reversed_faces;
+    BOOST_LOG_TRIVIAL(info)
+        << "reversed-faces: mesh-stats faces=" << out.number_of_facets
+        << " verts=" << its.vertices.size()
+        << " parts=" << out.number_of_parts
+        << " volume=" << out.volume
+        << " open_edges=" << out.open_edges
+        << " nm_edges=" << out.non_manifold_edges
+        << " nm_verts=" << out.non_manifold_vertices
+        << " has_reversed_faces=" << (out.has_reversed_faces ? 1 : 0);
+    if (out.has_reversed_faces)
+        BOOST_LOG_TRIVIAL(info)
+            << "reversed-faces: FLAG mesh-stats faces=" << out.number_of_facets
+            << " verts=" << its.vertices.size()
+            << " parts=" << out.number_of_parts
+            << " volume=" << out.volume
+            << " open_edges=" << out.open_edges
+            << " nm_edges=" << out.non_manifold_edges;
 }
 
 TriangleMesh::TriangleMesh(const std::vector<Vec3f> &vertices, const std::vector<Vec3i> &faces) : its { faces, vertices }
@@ -92,7 +109,7 @@ static void trianglemesh_repair_on_import(stl_file &stl)
 
     // checking exact
 #ifdef SLIC3R_TRACE_REPAIR
-    // BOOST_LOG_TRIVIAL(trace) << "\tstl_check_faces_exact";
+    BOOST_LOG_TRIVIAL(trace) << "\tstl_check_faces_exact";
 #endif /* SLIC3R_TRACE_REPAIR */
     assert(stl_validate(&stl));
     stl_check_facets_exact(&stl);
@@ -113,7 +130,7 @@ static void trianglemesh_repair_on_import(stl_file &stl)
                 // Still not a manifold, some triangles have unconnected edges.
                 //printf("Checking nearby. Tolerance= %f Iteration=%d of %d...", tolerance, i + 1, iterations);
 #ifdef SLIC3R_TRACE_REPAIR
-                // BOOST_LOG_TRIVIAL(trace) << "\tstl_check_faces_nearby";
+                BOOST_LOG_TRIVIAL(trace) << "\tstl_check_faces_nearby";
 #endif /* SLIC3R_TRACE_REPAIR */
                 stl_check_facets_nearby(&stl, tolerance);
                 //printf("  Fixed %d edges.\n", stl.stats.edges_fixed - last_edges_fixed);
@@ -129,7 +146,7 @@ static void trianglemesh_repair_on_import(stl_file &stl)
     // remove_unconnected
     if (stl.stats.connected_facets_3_edge < (int)stl.stats.number_of_facets) {
 #ifdef SLIC3R_TRACE_REPAIR
-        // BOOST_LOG_TRIVIAL(trace) << "\tstl_remove_unconnected_facets";
+        BOOST_LOG_TRIVIAL(trace) << "\tstl_remove_unconnected_facets";
 #endif /* SLIC3R_TRACE_REPAIR */
         stl_remove_unconnected_facets(&stl);
         assert(stl_validate(&stl));
@@ -141,7 +158,7 @@ static void trianglemesh_repair_on_import(stl_file &stl)
     // Rather let the slicing algorithm close gaps in 2D slices.
     if (stl.stats.connected_facets_3_edge < stl.stats.number_of_facets) {
 #ifdef SLIC3R_TRACE_REPAIR
-        // BOOST_LOG_TRIVIAL(trace) << "\tstl_fill_holes";
+        BOOST_LOG_TRIVIAL(trace) << "\tstl_fill_holes";
 #endif /* SLIC3R_TRACE_REPAIR */
         stl_fill_holes(&stl);
         stl_clear_error(&stl);
@@ -150,21 +167,21 @@ static void trianglemesh_repair_on_import(stl_file &stl)
 
     // normal_directions
 #ifdef SLIC3R_TRACE_REPAIR
-    // BOOST_LOG_TRIVIAL(trace) << "\tstl_fix_normal_directions";
+    BOOST_LOG_TRIVIAL(trace) << "\tstl_fix_normal_directions";
 #endif /* SLIC3R_TRACE_REPAIR */
     stl_fix_normal_directions(&stl);
     assert(stl_validate(&stl));
 
     // normal_values
 #ifdef SLIC3R_TRACE_REPAIR
-    // BOOST_LOG_TRIVIAL(trace) << "\tstl_fix_normal_values";
+    BOOST_LOG_TRIVIAL(trace) << "\tstl_fix_normal_values";
 #endif /* SLIC3R_TRACE_REPAIR */
     stl_fix_normal_values(&stl);
     assert(stl_validate(&stl));
 
     // always calculate the volume and reverse all normals if volume is negative
 #ifdef SLIC3R_TRACE_REPAIR
-    // BOOST_LOG_TRIVIAL(trace) << "\tstl_calculate_volume";
+    BOOST_LOG_TRIVIAL(trace) << "\tstl_calculate_volume";
 #endif /* SLIC3R_TRACE_REPAIR */
     // If the volume is negative, all the facets are flipped and added to stats.facets_reversed.
     stl_calculate_volume(&stl);
@@ -172,7 +189,7 @@ static void trianglemesh_repair_on_import(stl_file &stl)
 
     // neighbors
 #ifdef SLIC3R_TRACE_REPAIR
-    // BOOST_LOG_TRIVIAL(trace) << "\tstl_verify_neighbors";
+    BOOST_LOG_TRIVIAL(trace) << "\tstl_verify_neighbors";
 #endif /* SLIC3R_TRACE_REPAIR */
     stl_verify_neighbors(&stl);
     assert(stl_validate(&stl));
@@ -211,10 +228,9 @@ bool TriangleMesh::from_stl(stl_file& stl, bool repair)
 #endif
 
     stl_generate_shared_vertices(&stl, this->its);
+    if (its_volume(this->its) < 0.)
+        its_flip_triangles(this->its);
     fill_initial_stats(this->its, this->m_stats);
-    if (m_stats.volume < 0) {
-        flip_triangles();
-    }
     return true;
 }
 
@@ -371,6 +387,15 @@ void TriangleMesh::flip_triangles()
 {
     its_flip_triangles(its);
     m_stats.volume = - m_stats.volume;
+    // Topology is unchanged by a global flip; reuse edge counts and only
+    // re-run the reversed-face test. same_direction_edges is not stored on
+    // TriangleMeshStats: watertight meshes with same-dir edges fall through
+    // to the ray test instead of the shortcut.
+    MeshDiagnosticStats st;
+    st.open_edges         = static_cast<size_t>(std::max(0, m_stats.open_edges));
+    st.non_manifold_edges = static_cast<size_t>(std::max(0, m_stats.non_manifold_edges));
+    its_detect_reversed_faces(its, st);
+    m_stats.has_reversed_faces = st.has_reversed_faces;
 }
 
 void TriangleMesh::align_to_origin()
@@ -1733,7 +1758,7 @@ indexed_triangle_set its_convex_hull(const std::vector<Vec3f> &pts)
             qhull.runQhull("", 3, (int)src_vertices.size() / 3, src_vertices.data(), "Qt");
     #endif
         } catch (...) {
-            BOOST_LOG_TRIVIAL(error) << "its_convex_hull: Unable to create convex hull";
+            BOOST_LOG_TRIVIAL(error) << "Unable to create convex hull";
             return {};
         }
 
@@ -1977,7 +2002,7 @@ bool its_write_stl_ascii(const char *file, const char *label, const std::vector<
 {
     FILE *fp = boost::nowide::fopen(file, "w");
     if (fp == nullptr) {
-        BOOST_LOG_TRIVIAL(error) << "its_write_stl_ascii: Couldn't open " << file << " for writing";
+        BOOST_LOG_TRIVIAL(error) << "Couldn't open " << file << " for writing";
         return false;
     }
 
@@ -2004,7 +2029,7 @@ bool its_write_stl_binary(const char *file, const char *label, const std::vector
 {
     FILE *fp = boost::nowide::fopen(file, "wb");
     if (fp == nullptr) {
-        BOOST_LOG_TRIVIAL(error) << "its_write_stl_binary: Couldn't open " << file << " for writing";
+        BOOST_LOG_TRIVIAL(error) << "Couldn't open " << file << " for writing";
         return false;
     }
 
